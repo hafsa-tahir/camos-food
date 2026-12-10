@@ -1,19 +1,15 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useMounted } from '@/lib/useClientValue'
 import Link from 'next/link'
 import { Heart, ArrowRight, Trash2, UtensilsCrossed } from 'lucide-react'
 import { useFavoritesStore } from '@/store/favoritesStore'
 import FoodCard from '@/components/ui/FoodCard'
 
 export default function FavoritesPage() {
-  const [mounted, setMounted] = useState(false)
+  const mounted = useMounted()
   const favorites = useFavoritesStore((s) => s.items)
   const clearFavorites = useFavoritesStore((s) => s.clearFavorites)
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   if (!mounted) {
     return (

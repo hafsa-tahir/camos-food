@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback, Suspense } from 'react'
+import { useEffect, useState, useMemo, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Search, SlidersHorizontal, X, UtensilsCrossed, Calendar, CheckCircle2, Clock, Leaf, Sparkles } from 'lucide-react'
 import { FoodItem, FOOD_CATEGORIES } from '@/lib/types'
@@ -12,12 +12,12 @@ import {
   WEEKLY_SCHEDULE,
   DayOfWeek,
 } from '@/lib/schedule'
+import { useClientValue } from '@/lib/useClientValue'
 
 function MenuContent() {
   const searchParams = useSearchParams()
   const initialCategory = searchParams.get('category') || 'all'
 
-  const [items, setFilteredItems] = useState<FoodItem[]>([])
   const [allItems, setAllItems] = useState<FoodItem[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -25,18 +25,16 @@ function MenuContent() {
   const [sortBy, setSortBy] = useState<'default' | 'price_asc' | 'price_desc' | 'calories_asc'>('default')
   const [availabilityMode, setAvailabilityMode] = useState<'all' | 'today_only'>('all')
 
-  const [todayDay, setTodayDay] = useState<DayOfWeek>('Monday')
-  const [todayFormatted, setTodayFormatted] = useState('')
+  const todayDay = useClientValue<DayOfWeek>(getPakistanDayOfWeek, 'Monday')
+  const todayFormatted = useClientValue(getPakistanFormattedDate, '')
 
-  useEffect(() => {
-    setTodayDay(getPakistanDayOfWeek())
-    setTodayFormatted(getPakistanFormattedDate())
-  }, [])
-
-  useEffect(() => {
-    const cat = searchParams.get('category')
-    if (cat) setCategory(cat)
-  }, [searchParams])
+  // Follow the ?category= query parameter when it changes (adjust state while rendering, no effect).
+  const categoryParam = searchParams.get('category')
+  const [lastCategoryParam, setLastCategoryParam] = useState(categoryParam)
+  if (categoryParam !== lastCategoryParam) {
+    setLastCategoryParam(categoryParam)
+    if (categoryParam) setCategory(categoryParam)
+  }
 
   useEffect(() => {
     fetch('/api/menu')
@@ -46,13 +44,12 @@ function MenuContent() {
           (i: FoodItem) => i.category !== 'subscription' && !i.name.toLowerCase().includes('plan')
         )
         setAllItems(menuData)
-        setFilteredItems(menuData)
       })
       .catch((err) => console.error('Menu load error:', err))
       .finally(() => setLoading(false))
   }, [])
 
-  const applyFilters = useCallback(() => {
+  const items = useMemo(() => {
     let result = [...allItems]
 
     // Availability Filter (Only Available Today vs All)
@@ -103,12 +100,8 @@ function MenuContent() {
       })
     }
 
-    setFilteredItems(result)
+    return result
   }, [allItems, category, search, sortBy, availabilityMode, todayDay])
-
-  useEffect(() => {
-    applyFilters()
-  }, [applyFilters])
 
   const todayPlan = WEEKLY_SCHEDULE[todayDay]
   const todayAvailableCount = allItems.filter(
@@ -254,7 +247,7 @@ function MenuContent() {
             }`}
           >
             <Sparkles size={14} />
-            <span>Today's Menu ({todayAvailableCount})</span>
+            <span>Today&apos;s Menu ({todayAvailableCount})</span>
           </button>
           {FOOD_CATEGORIES.map((cat) => {
             const isSelected = availabilityMode === 'all' && category === cat.value

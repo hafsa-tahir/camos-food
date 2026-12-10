@@ -101,6 +101,13 @@ export async function POST(request: NextRequest) {
           p_received: (session.amount_total ?? 0) / 100,
         })
         if (error) {
+          if ((error.message || '').includes('ERR:invalid_payment_transition')) {
+            // Money arrived for an order that was already cancelled/expired/refunded. Retrying cannot help;
+            // record it so the owner can refund in Stripe manually.
+            console.error('[stripe-webhook] payment received for a non-payable order, manual review needed:', event.id)
+            await finish('failed', orderId, 'paid_for_non_payable_order: manual refund required')
+            return NextResponse.json({ received: true, needs_manual_review: true })
+          }
           console.error('[stripe-webhook] settlement failed:', error.code)
           await finish('failed', orderId, 'settlement error')
           return NextResponse.json({ error: 'temporary failure' }, { status: 500 }) // Stripe will retry

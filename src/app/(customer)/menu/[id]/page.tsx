@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -44,9 +44,19 @@ export default function ProductPage() {
   const updateQty = useCartStore((s) => s.updateQuantity)
   const cartItems = useCartStore((s) => s.items)
 
-  const [item, setItem] = useState<FoodItem | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [selectedVariant, setSelectedVariant] = useState<string | null>(null)
+  // The in-code baseline is only a first paint; the database record (authoritative price and
+  // availability) replaces it as soon as it arrives.
+  const localItem = useMemo(() => {
+    const allLocal = [...REAL_MENU_ITEMS, ...WINTER_PLAN_DISHES]
+    const local = allLocal.find((i) => i.id === id || i.name.toLowerCase() === id.toLowerCase())
+    return local ? enrichFoodItem(local) : null
+  }, [id])
+  const [remote, setRemote] = useState<{ id: string; item: FoodItem | null } | null>(null)
+  const [variantChoice, setVariantChoice] = useState<string | null>(null)
+
+  const item: FoodItem | null = (remote && remote.id === id ? remote.item : null) ?? localItem
+  const loading = !item && !(remote && remote.id === id)
+  const selectedVariant = variantChoice ?? item?.variants?.[0]?.name ?? null
 
   const toggleFav = useFavoritesStore((s) => s.toggleFavorite)
   const isFav = useFavoritesStore((s) => s.isFavorite(id))
@@ -55,35 +65,19 @@ export default function ProductPage() {
   const qty = cartItem?.quantity || 0
 
   useEffect(() => {
-    // Try matching local item baseline
-    const allLocal = [...REAL_MENU_ITEMS, ...WINTER_PLAN_DISHES]
-    const local = allLocal.find((i) => i.id === id || i.name.toLowerCase() === id.toLowerCase())
-    if (local) {
-      const enriched = enrichFoodItem(local)
-      setItem(enriched)
-      if (enriched.variants && enriched.variants.length > 0) {
-        setSelectedVariant(enriched.variants[0].name)
-      }
-      setLoading(false)
-      return
-    }
-
-    // Fetch from API
-    fetch(`/api/menu/${id}`)
+    let cancelled = false
+    fetch(`/api/menu/${encodeURIComponent(id)}`)
       .then((r) => r.json())
       .then(({ data }) => {
-        if (data) {
-          const enriched = enrichFoodItem(data)
-          setItem(enriched)
-          if (enriched.variants && enriched.variants.length > 0) {
-            setSelectedVariant(enriched.variants[0].name)
-          }
-        }
+        if (!cancelled) setRemote({ id, item: data ? enrichFoodItem(data) : null })
       })
-      .catch(() => {})
-      .finally(() => setLoading(false))
+      .catch(() => {
+        if (!cancelled) setRemote({ id, item: null })
+      })
+    return () => {
+      cancelled = true
+    }
   }, [id])
-
   if (loading) {
     return (
       <div className="bg-[#FFFFEF] min-h-screen flex items-center justify-center font-sans">
@@ -165,7 +159,7 @@ export default function ProductPage() {
               />
             ) : (
               <div className="flex items-center justify-center h-full text-[#C7230F] font-black text-2xl">
-                Camo's Foods
+                Camo&apos;s Foods
               </div>
             )}
 
@@ -202,7 +196,7 @@ export default function ProductPage() {
           <div className="flex flex-col gap-5">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-black text-[#C7230F] tracking-widest uppercase flex items-center gap-1.5">
-                <Sparkles size={14} /> CAMO'S KITCHEN · {item.category}
+                <Sparkles size={14} /> CAMO&apos;S KITCHEN · {item.category}
               </span>
               {item.tags && item.tags.filter((t) => !t.includes(':')).length > 0 && (
                 <span className="text-[11px] font-extrabold text-[#C7230F] bg-white border border-[#C7230F]/20 px-3 py-1 rounded-md uppercase tracking-wider">
@@ -244,7 +238,7 @@ export default function ProductPage() {
                   {item.variants.map((v) => (
                     <button
                       key={v.name}
-                      onClick={() => setSelectedVariant(v.name)}
+                      onClick={() => setVariantChoice(v.name)}
                       className={`px-4 py-2.5 rounded-full text-xs font-black border-2 transition-all cursor-pointer ${
                         selectedVariant === v.name
                           ? 'bg-[#C7230F] text-[#FFFFEF] border-[#C7230F] shadow-md'
@@ -265,7 +259,7 @@ export default function ProductPage() {
                 <div className="bg-neutral-100 border-2 border-neutral-300 rounded-2xl p-4 text-left">
                   <div className="flex items-center gap-2 font-black text-sm text-[#C7230F] mb-1">
                     <Clock size={16} className="text-[#C7230F]" />
-                    <span>Not Available for Today's Order</span>
+                    <span>Not Available for Today&apos;s Order</span>
                   </div>
                   <p className="text-xs text-neutral-600 font-medium leading-relaxed">
                     {availability.cookedOnDay
@@ -288,7 +282,7 @@ export default function ProductPage() {
                     href="/menu"
                     className="inline-flex items-center gap-2 bg-[#C7230F] hover:bg-[#A31C0C] text-[#FFFFEF] px-6 py-3.5 rounded-full font-black text-xs no-underline uppercase tracking-wider shadow-md transition-all"
                   >
-                    <span>View Today's Dishes</span>
+                    <span>View Today&apos;s Dishes</span>
                     <ArrowRight size={14} />
                   </Link>
                 </div>

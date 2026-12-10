@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Tag, Copy, Check, RefreshCw, Eye, EyeOff, Trash2, Key, Sparkles, LogIn, UserCheck, ShoppingBag } from 'lucide-react'
 import { toast } from 'sonner'
+import Link from 'next/link'
 import AuthModal from '@/components/ui/AuthModal'
 
 interface CouponItem {
@@ -24,7 +25,7 @@ export default function CouponsPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<{ name?: string; email?: string } | null>(null)
   const [accountCredit, setAccountCredit] = useState(0)
   const [authChecked, setAuthChecked] = useState(false)
   const [authModalOpen, setAuthModalOpen] = useState(false)
@@ -73,13 +74,12 @@ export default function CouponsPage() {
   }
 
   useEffect(() => {
-    checkAuth().then((authedUser) => {
-      if (authedUser) {
-        loadCodes()
-      } else {
-        setLoading(false)
-      }
-    })
+    const run = async () => {
+      const authedUser = await checkAuth()
+      if (authedUser) await loadCodes()
+      else setLoading(false)
+    }
+    void run()
   }, [])
 
   const copyToClipboard = (rawCode: string) => {
@@ -204,14 +204,14 @@ export default function CouponsPage() {
                 </p>
               </div>
 
-              <a
+              <Link
                 href="/menu"
                 style={{ backgroundColor: '#C7230F', color: '#FFFFEF' }}
                 className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full font-black text-xs uppercase tracking-wider shadow-lg hover:bg-[#A31C0C] transition-all no-underline shrink-0"
               >
                 <ShoppingBag size={15} style={{ color: '#FFFFEF' }} />
                 <span style={{ color: '#FFFFEF' }}>Order Food & Use Points</span>
-              </a>
+              </Link>
             </div>
 
             {/* 3 Steps Explainer */}
@@ -380,7 +380,7 @@ export default function CouponsPage() {
               style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(199, 35, 15, 0.2)', color: '#C7230F' }}
               className="rounded-2xl p-8 border text-center font-bold text-xs sm:text-sm"
             >
-              You haven't generated any referral keys yet. Click the button above to create your first code!
+              You haven&apos;t generated any referral keys yet. Click the button above to create your first code!
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

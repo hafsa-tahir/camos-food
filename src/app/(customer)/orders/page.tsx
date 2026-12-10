@@ -1,9 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import type { LucideIcon } from 'lucide-react'
 import { Package, Clock, CheckCircle, XCircle, Truck, User, Scale, Flame, Activity, TrendingDown, Target, Save, LogOut, Sparkles, Zap, ShieldCheck, Info } from 'lucide-react'
 import { Order } from '@/lib/types'
 import { formatPrice } from '@/lib/utils'
+import { useClientValue } from '@/lib/useClientValue'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
@@ -21,7 +23,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   refunded: 'Refunded',
   partially_refunded: 'Partially refunded',
 }
-const STATUS_CONFIG: Record<string, { icon: any; color: string; bg: string; label: string }> = {
+const STATUS_CONFIG: Record<string, { icon: LucideIcon; color: string; bg: string; label: string }> = {
   pending: { icon: Clock, color: '#C7230F', bg: '#FFFFEF', label: 'Pending' },
   paid: { icon: CheckCircle, color: '#C7230F', bg: '#FFFFEF', label: 'Paid' },
   preparing: { icon: Package, color: '#C7230F', bg: '#FFFFEF', label: 'Preparing' },
@@ -43,32 +45,47 @@ const ACTIVITY = [
   { value: 'very_active', label: 'Very Active', desc: 'Physical job / training' },
 ]
 
+interface Metrics {
+  weight: string
+  height: string
+  age: string
+  gender: string
+  goal: string
+  activity: string
+}
+const METRICS_KEY = 'camos_customer_body_metrics'
+const DEFAULT_METRICS: Metrics = { weight: '70', height: '175', age: '25', gender: 'male', goal: 'maintain', activity: 'moderate' }
+function readSavedMetrics(): string | null {
+  try {
+    return localStorage.getItem(METRICS_KEY)
+  } catch {
+    return null
+  }
+}
+function parseSavedMetrics(raw: string | null): Metrics | null {
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw)
+    return v && typeof v === 'object' ? { ...DEFAULT_METRICS, ...v } : null
+  } catch {
+    return null
+  }
+}
+
 export default function AccountOrdersPage() {
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<{ name?: string; email?: string } | null>(null)
   const [orders, setOrders] = useState<Order[]>([])
   const [loadingOrders, setLoadingOrders] = useState(true)
 
   // Body Metrics Form
-  const [metrics, setMetrics] = useState({
-    weight: '70',
-    height: '175',
-    age: '25',
-    gender: 'male',
-    goal: 'maintain',
-    activity: 'moderate',
-  })
+  // Saved metrics are read from this browser after hydration (no setState inside an effect).
+  const savedMetricsRaw = useClientValue(readSavedMetrics, null)
+  const [metricsDraft, setMetrics] = useState<Metrics | null>(null)
+  const metrics: Metrics = metricsDraft ?? parseSavedMetrics(savedMetricsRaw) ?? DEFAULT_METRICS
   const [savingMetrics, setSavingMetrics] = useState(false)
 
   // Load User Profile & Orders
   useEffect(() => {
-    // Load local metrics if saved
-    const savedMetrics = localStorage.getItem('camos_customer_body_metrics')
-    if (savedMetrics) {
-      try {
-        setMetrics(JSON.parse(savedMetrics))
-      } catch (e) {}
-    }
-
     fetch('/api/profile')
       .then((r) => r.json())
       .then((res) => {
@@ -100,7 +117,7 @@ export default function AccountOrdersPage() {
 
   const handleSaveMetrics = () => {
     setSavingMetrics(true)
-    localStorage.setItem('camos_customer_body_metrics', JSON.stringify(metrics))
+    localStorage.setItem(METRICS_KEY, JSON.stringify(metrics))
     setTimeout(() => {
       setSavingMetrics(false)
       toast.success('Body & fitness metrics saved to your account!')
@@ -113,6 +130,7 @@ export default function AccountOrdersPage() {
     // Shared-device safety: another customer must never inherit this account's cart / favourites.
     useCartStore.getState().clearCart()
     useFavoritesStore.getState().clearFavorites()
+    localStorage.removeItem(METRICS_KEY)
     setUser(null)
     toast.success('Signed out successfully')
     window.location.reload()
@@ -200,7 +218,7 @@ export default function AccountOrdersPage() {
                         Why We Collect Your Health Details
                       </span>
                       <span className="bg-[#C7230F] text-[#FFFFEF] text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                        ✦ CAMO'S PRO COMING SOON
+                        ✦ CAMO&apos;S PRO COMING SOON
                       </span>
                     </div>
                     <p className="text-xs font-medium text-[#C7230F]/90 leading-relaxed mb-3">
@@ -213,7 +231,7 @@ export default function AccountOrdersPage() {
                         <span>Automated Menu Recommendations:</span>
                       </div>
                       <p className="text-[11px] font-semibold text-[#C7230F]/80 leading-normal pl-5">
-                        We are upgrading our application to <strong>Camo's PRO</strong>! Soon, our system will automatically recommend specific dishes from our menu tailored to fulfill your exact health requirements & daily calorie budget with zero guesswork.
+                        We are upgrading our application to <strong>Camo&apos;s PRO</strong>! Soon, our system will automatically recommend specific dishes from our menu tailored to fulfill your exact health requirements & daily calorie budget with zero guesswork.
                       </p>
                     </div>
                   </div>
@@ -430,8 +448,8 @@ export default function AccountOrdersPage() {
                               month: 'short',
                               year: 'numeric',
                             })}
-                            {(order as any).payment_status && (
-                              <span className="ml-2 uppercase tracking-wider">• {PAYMENT_LABELS[(order as any).payment_status] || (order as any).payment_status}</span>
+                            {order.payment_status && (
+                              <span className="ml-2 uppercase tracking-wider">• {PAYMENT_LABELS[order.payment_status] || order.payment_status}</span>
                             )}
                           </div>
                         </div>

@@ -206,7 +206,7 @@ export default function FoodCard({ item, discount }: FoodCardProps) {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap mb-1">
               <span className="text-[11px] font-extrabold text-[#C7230F] tracking-wider uppercase">
-                CAMO'S · {item.category || 'SPECIAL'}
+                CAMO&apos;S · {item.category || 'SPECIAL'}
               </span>
               {availability.isSpecialToday ? (
                 <span className="text-[10px] font-black text-[#C7230F] bg-[#FFFFEF] border border-[#C7230F]/30 px-2 py-0.5 rounded-md flex items-center gap-1">

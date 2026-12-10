@@ -148,3 +148,9 @@ export function truncate(str: string, length: number): string {
   if (str.length <= length) return str
   return str.substring(0, length) + '...'
 }
+
+/** Safe message extraction for catch (err) blocks (err is unknown). */
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : ''
+}
+

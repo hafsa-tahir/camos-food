@@ -17,18 +17,20 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     if (!idOk(id)) return apiError('Order not found.', 404)
 
     const service = await createServiceClient()
-    const { data: order } = await service
+    const { data: order, error: orderError } = await service
       .from('orders')
       .select('id, total, payment_method, payment_status, payment_reference, payment_needs_review')
       .eq('id', id)
       .maybeSingle()
+    if (orderError) return mapDbError(orderError)
     if (!order) return apiError('Order not found.', 404)
 
-    const { data: proofs } = await service
+    const { data: proofs, error: proofError } = await service
       .from('payment_proofs')
       .select('id, storage_path, mime_type, created_at')
       .eq('order_id', id)
       .order('created_at', { ascending: false })
+    if (proofError) return mapDbError(proofError) // never show "no proof" when the query merely failed
 
     const signed = await Promise.all(
       (proofs || []).map(async (p) => {
@@ -57,11 +59,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const action = parsed.data
 
     const service = await createServiceClient()
-    const { data: order } = await service
+    const { data: order, error: orderError } = await service
       .from('orders')
       .select('id, total, payment_method, payment_status')
       .eq('id', id)
       .maybeSingle()
+    if (orderError) return mapDbError(orderError)
     if (!order) return apiError('Order not found.', 404)
     const before = { payment_status: order.payment_status }
 

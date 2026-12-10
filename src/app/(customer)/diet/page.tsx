@@ -80,7 +80,7 @@ export default function DietPage() {
                   Why We Collect Your Health Details
                 </span>
                 <span className="bg-[#C7230F] text-[#FFFFEF] text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider shadow-xs">
-                  ✦ CAMO'S PRO COMING SOON
+                  ✦ CAMO&apos;S PRO COMING SOON
                 </span>
               </div>
               <p className="text-xs font-semibold text-[#C7230F]/90 leading-relaxed mb-3">
@@ -93,7 +93,7 @@ export default function DietPage() {
                   <span>Automated Pro Recommendations:</span>
                 </div>
                 <p className="text-[11px] font-semibold text-[#C7230F]/80 leading-normal pl-5">
-                  Soon with <strong>Camo's PRO</strong>, our smart recommendation engine will automatically highlight menu items that fulfill your health requirements & fit perfectly into your daily calorie budget.
+                  Soon with <strong>Camo&apos;s PRO</strong>, our smart recommendation engine will automatically highlight menu items that fulfill your health requirements & fit perfectly into your daily calorie budget.
                 </p>
               </div>
             </div>

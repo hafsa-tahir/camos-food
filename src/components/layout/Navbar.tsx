@@ -5,7 +5,8 @@ import { usePathname } from 'next/navigation'
 import { ShoppingBag, User, Heart, UtensilsCrossed, Menu, X, Sparkles, Tag, ShoppingCart, Award } from 'lucide-react'
 import { useCartStore } from '@/store/cartStore'
 import { useFavoritesStore } from '@/store/favoritesStore'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
+import { useMounted } from '@/lib/useClientValue'
 import CartDrawer from '@/components/ui/CartDrawer'
 
 const BASE_NAV = [
@@ -21,15 +22,14 @@ export default function Navbar() {
   const favCount = useFavoritesStore((s) => s.items.length)
   const [cartOpen, setCartOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [mounted, setMounted] = useState(false)
+  const mounted = useMounted()
 
-  useEffect(() => {
+  // Close the mobile menu whenever the route changes (adjust state while rendering, no effect).
+  const [menuPathname, setMenuPathname] = useState(pathname)
+  if (menuPathname !== pathname) {
+    setMenuPathname(pathname)
     setMobileMenuOpen(false)
-  }, [pathname])
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
+  }
 
   // No administrator navigation here. Administrators reach /admin directly; access is
   // enforced server-side, never by hiding a link.

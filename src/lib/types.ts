@@ -98,6 +98,10 @@ export interface Order {
   discount_amount: number
   total: number
   status: 'pending' | 'paid' | 'confirmed' | 'preparing' | 'delivered' | 'cancelled'
+  fulfilment_status?: string
+  payment_status?: string
+  payment_method?: string
+  credit_applied?: number
   stripe_payment_intent_id?: string
   stripe_session_id?: string
   delivery_address?: string
@@ -161,6 +165,8 @@ export interface CartState {
   removeItem: (itemId: string) => void
   updateQuantity: (itemId: string, quantity: number) => void
   clearCart: () => void
+  /** Align cart prices with the authoritative catalog; returns how many lines changed. */
+  syncPrices: (catalog: Array<{ id: string; legacy_slug?: string | null; price: number }>) => number
   total: () => number
   totalCalories: () => number
   itemCount: () => number

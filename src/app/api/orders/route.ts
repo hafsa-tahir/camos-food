@@ -164,7 +164,7 @@ export async function POST(request: NextRequest) {
             ],
             success_url: `${appUrl}/orders?checkout=pending`,
             cancel_url: `${appUrl}/cart`,
-          })
+          }, { idempotencyKey: `camos-order-${order.order_id}` }) // concurrent retries cannot create two sessions
           checkoutUrl = session.url
           await service.from('orders').update({ stripe_session_id: session.id }).eq('id', order.order_id)
           await service.from('payment_transactions').insert({

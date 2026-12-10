@@ -53,7 +53,7 @@ export default function CartPage() {
                     <Image src={item.image_url} alt={item.name} fill className="object-cover" unoptimized />
                   ) : (
                     <div className="flex items-center justify-center h-full text-[#C7230F] font-black text-xs">
-                      Camo's
+                      Camo&apos;s
                     </div>
                   )}
                 </div>

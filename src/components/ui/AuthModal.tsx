@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { errorMessage } from '@/lib/utils'
 import { X, Mail, Lock, User as UserIcon, LogIn, UserPlus, Tag } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -51,8 +52,8 @@ export default function AuthModal({ open, onClose, onSuccess, defaultTab = 'logi
         toast.success(data.message || 'Check your email to confirm your account, then sign in.')
         setTab('login')
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Authentication error')
+    } catch (err) {
+      toast.error(errorMessage(err) || 'Authentication error')
     } finally {
       setLoading(false)
     }

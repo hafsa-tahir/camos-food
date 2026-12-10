@@ -34,6 +34,7 @@ const DB_ERROR_MAP: Record<string, [number, string]> = {
   payment_reference_required: [400, 'Please enter your JazzCash transaction ID.'],
   invalid_payment_method: [400, 'Unsupported payment method.'],
   invalid_idempotency_key: [400, 'Invalid checkout request.'],
+  idempotency_conflict: [409, 'This checkout was already submitted with different contents. Please refresh and try again.'],
   no_profile: [409, 'Please complete your profile and try again.'],
   insufficient_credit: [409, 'Not enough reward credit available.'],
   order_not_found: [404, 'Order not found.'],

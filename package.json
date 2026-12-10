@@ -11,7 +11,12 @@
     "test:unit": "node --test --no-warnings tests/unit/*.test.mjs",
     "test:db": "node --test --no-warnings tests/db/*.test.mjs",
     "test": "npm run test:unit && npm run test:db",
-    "seed:catalog": "node scripts/generate-catalog-seed.mjs"
+    "seed:catalog": "node scripts/generate-catalog-seed.mjs",
+    "test:pg": "node --test --no-warnings --test-concurrency=1 tests/pg/*.test.mjs",
+    "test:http": "node --test --no-warnings --test-concurrency=1 --test-timeout=600000 tests/http/*.test.mjs",
+    "test:all": "npm run test:unit && npm run test:db && npm run test:pg && npm run test:app",
+    "test:e2e": "node --test --no-warnings --test-concurrency=1 --test-timeout=900000 tests/e2e/*.test.mjs",
+    "test:app": "node scripts/test-app.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.9.1",
@@ -28,17 +33,25 @@
     "sonner": "^2.0.8",
     "stripe": "^22.6.2",
     "tailwind-merge": "^3.7.0",
-    "zod": "^3.25.76",
+    "zod": "4.6.7",
     "zustand": "^5.0.15"
+  },
+  "overrides": {
+    "source-map-js": "1.3.0",
+    "cross-spawn": "7.1.2"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "embedded-postgres": "17.12.0-beta.19",
     "eslint": "^9",
     "eslint-config-next": "16.5.1",
+    "pg": "8.23.1",
+    "playwright-core": "1.65.2",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

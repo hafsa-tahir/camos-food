@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
 import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
 import { calculateDailyCalories } from '@/lib/utils'
+import type { CalorieCalculationInput } from '@/lib/types'
 
 // Only profile fields. Balances, ids, roles and e-mail are not editable here (strict => rejected).
 const profileSchema = z
@@ -84,7 +85,7 @@ export async function POST(request: NextRequest) {
       if (readError) return apiError('Could not update your profile.', 500)
 
       // Only provided fields override stored ones (omitted fields never become undefined/null).
-      const merged = { ...(existing || {}), ...provided } as Record<string, any>
+      const merged = { ...(existing || {}), ...provided } as Partial<CalorieCalculationInput> & Record<string, unknown>
       let calorie_target: number | undefined
       if (merged.weight_kg && merged.height_cm && merged.age && merged.gender && merged.activity_level && merged.goal) {
         calorie_target = calculateDailyCalories({

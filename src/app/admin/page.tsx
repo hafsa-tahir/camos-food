@@ -119,13 +119,24 @@ interface Deal {
   is_active: boolean
 }
 
+type AdminTab = 'overview' | 'orders' | 'menu' | 'subscriptions' | 'deals'
+type SpecialSlot = 'none' | 'desi' | 'diet' | 'winter'
+interface PlanMeta {
+  badge?: string
+  subtitle?: string
+  category?: string
+  daysCount?: number
+  highlights?: string[]
+  days?: Array<{ day: string; title: string; desc: string; tag: string }>
+}
+
 interface Subscription {
   id: string
   user_name: string
   phone: string
   email?: string
   package_plan: string
-  status: 'active' | 'paused' | 'expired'
+  status: 'pending_payment' | 'pending_verification' | 'active' | 'paused' | 'expired' | 'cancelled'
   start_date?: string
   notes?: string
   created_at?: string
@@ -136,7 +147,7 @@ export default function AdminDashboardPage() {
   const [adminPassword, setAdminPassword] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'menu' | 'subscriptions' | 'deals'>('orders')
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders')
   const [orders, setOrders] = useState<Order[]>([])
   const [foodItems, setFoodItems] = useState<FoodItem[]>([])
   const [deals, setDeals] = useState<Deal[]>([])
@@ -163,7 +174,7 @@ export default function AdminDashboardPage() {
     image_url: '/items/chicken-karahi.jpg',
     availabilityMode: 'everyday' as 'everyday' | 'specific_days',
     selectedDays: ['Monday'] as string[],
-    specialSlot: 'none' as 'none' | 'desi' | 'diet' | 'winter',
+    specialSlot: 'none' as SpecialSlot,
     serving_size: '1 Serving (approx. 400g)',
     ingredients: '100% Halal Meat, Fresh Organic Herbs, Chef Special Spice Blend',
     allergens: '100% Halal (Nut-Free)',
@@ -364,7 +375,7 @@ export default function AdminDashboardPage() {
   const openEditPlanModal = (item: FoodItem) => {
     const rawTags = Array.isArray(item.tags) ? item.tags : []
     const metaTag = rawTags.find((t) => t.startsWith('plan_meta:'))
-    let meta: any = {}
+    let meta: PlanMeta = {}
     if (metaTag) {
       try {
         meta = JSON.parse(metaTag.slice(10))
@@ -415,7 +426,10 @@ export default function AdminDashboardPage() {
   }
 
   useEffect(() => {
-    checkAdmin()
+    const run = async () => {
+      await checkAdmin()
+    }
+    void run()
   }, [])
 
   const handleAdminLogin = async (e: React.FormEvent) => {
@@ -486,10 +500,10 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     if (isAdmin) {
-      loadOrders()
-      loadSubscriptions()
-      loadMenu()
-      if (activeTab === 'deals') loadDeals()
+      const run = async () => {
+        await Promise.all([loadOrders(), loadSubscriptions(), loadMenu(), activeTab === 'deals' ? loadDeals() : Promise.resolve()])
+      }
+      void run()
     }
   }, [isAdmin, activeTab, statusFilter])
 
@@ -538,7 +552,7 @@ export default function AdminDashboardPage() {
       const json = await res.json()
       if (!res.ok || !json.data) return toast.error(json.error || 'Failed to update subscription')
       toast.success(`Subscription marked as ${newStatus.toUpperCase()}`)
-      setSubscriptions((prev) => prev.map((s) => (s.id === id ? { ...s, status: newStatus as any } : s)))
+      setSubscriptions((prev) => prev.map((s) => (s.id === id ? { ...s, status: newStatus as Subscription['status'] } : s)))
     } catch (e) {
       toast.error('Error updating subscription')
     }
@@ -551,7 +565,7 @@ export default function AdminDashboardPage() {
       const json = await res.json()
       if (!res.ok) return toast.error(json.error || 'Failed to cancel subscription')
       toast.success(`Cancelled subscription for ${sub.user_name}`)
-      setSubscriptions((prev) => prev.map((s) => (s.id === sub.id ? { ...s, status: 'cancelled' as any } : s)))
+      setSubscriptions((prev) => prev.map((s) => (s.id === sub.id ? { ...s, status: 'cancelled' as Subscription['status'] } : s)))
     } catch {
       toast.error('Failed to cancel subscription')
     }
@@ -568,7 +582,7 @@ export default function AdminDashboardPage() {
 
       if (res.data) {
         toast.success(`Order status updated to "${newStatus.toUpperCase()}"`)
-        setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: newStatus as any } : o)))
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: newStatus as Order['status'] } : o)))
       } else {
         toast.error(res.error || 'Failed to update order')
       }
@@ -644,7 +658,7 @@ export default function AdminDashboardPage() {
       const res = await fetch(`/api/admin/orders/${orderId}/payment`)
       const json = await res.json()
       if (!res.ok) return toast.error(json.error || 'Could not load proof')
-      const first = json.data?.proofs?.find((p: any) => p.url)
+      const first = json.data?.proofs?.find((p: { url?: string }) => p.url)
       if (!first) return toast.error('No payment proof has been uploaded yet.')
       window.open(first.url, '_blank', 'noopener,noreferrer') // signed URL, expires in 60 seconds
     } catch {
@@ -907,7 +921,7 @@ export default function AdminDashboardPage() {
           <div>
             <div style={{ backgroundColor: '#C7230F', color: '#FFFFFF' }} className="inline-flex items-center gap-1.5 font-black text-[11px] px-3.5 py-1 rounded-full uppercase tracking-wider mb-2">
               <Sparkles size={13} style={{ color: '#FFFFFF' }} />
-              <span>CAMO'S FOODS MANAGEMENT</span>
+              <span>CAMO&apos;S FOODS MANAGEMENT</span>
             </div>
             <h1 style={{ color: '#C7230F' }} className="font-serif font-black text-3xl sm:text-4xl">
               Admin Control Center
@@ -1015,7 +1029,7 @@ export default function AdminDashboardPage() {
           ].map(({ id, label, icon }) => (
             <button
               key={id}
-              onClick={() => setActiveTab(id as any)}
+              onClick={() => setActiveTab(id as AdminTab)}
               style={{
                 color: activeTab === id ? '#C7230F' : '#C7230F',
                 borderBottomColor: activeTab === id ? '#C7230F' : 'transparent',
@@ -1062,7 +1076,7 @@ export default function AdminDashboardPage() {
               </div>
             ) : orders.length === 0 ? (
               <div style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(199,35,15,0.2)' }} className="rounded-3xl p-12 border text-center font-bold text-sm">
-                No orders match status "{statusFilter.toUpperCase()}"
+                No orders match status &quot;{statusFilter.toUpperCase()}&quot;
               </div>
             ) : (
               <div className="flex flex-col gap-6">
@@ -1404,7 +1418,7 @@ export default function AdminDashboardPage() {
               </div>
             ) : subscriptions.length === 0 ? (
               <div style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(199,35,15,0.2)' }} className="rounded-3xl p-12 border text-center font-bold text-sm">
-                No active weekly subscriptions found. Click "Add New Subscriber" above to create one!
+                No active weekly subscriptions found. Click &quot;Add New Subscriber&quot; above to create one!
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1444,7 +1458,7 @@ export default function AdminDashboardPage() {
 
                       {s.notes && (
                         <p style={{ color: '#C7230F' }} className="text-xs font-bold opacity-80 mb-4 italic">
-                          "{s.notes}"
+                          &quot;{s.notes}&quot;
                         </p>
                       )}
                     </div>
@@ -1541,7 +1555,7 @@ export default function AdminDashboardPage() {
                   const isAvailable = plan.status === 'active'
                   const rawTags = Array.isArray(plan.tags) ? plan.tags : []
                   const metaTag = rawTags.find((t) => t.startsWith('plan_meta:'))
-                  let meta: any = null
+                  let meta: PlanMeta | null = null
                   if (metaTag) {
                     try {
                       meta = JSON.parse(metaTag.slice(10))
@@ -1578,7 +1592,7 @@ export default function AdminDashboardPage() {
 
                         {meta?.days && Array.isArray(meta.days) && (
                           <div className="bg-[#FFFFEF] border border-[#C7230F]/20 rounded-2xl p-3 mb-4 space-y-1">
-                            {meta.days.map((d: any) => (
+                            {meta.days.map((d) => (
                               <div key={d.day} className="text-[11px] font-bold text-[#C7230F] flex justify-between gap-2">
                                 <span className="font-black uppercase">{d.day.slice(0, 3)}:</span>
                                 <span className="truncate">{d.title}</span>
@@ -1868,7 +1882,7 @@ export default function AdminDashboardPage() {
                           <button
                             key={s.id}
                             type="button"
-                            onClick={() => setNewItem({ ...newItem, specialSlot: s.id as any })}
+                            onClick={() => setNewItem({ ...newItem, specialSlot: s.id as SpecialSlot })}
                             className={`px-3 py-1.5 rounded-lg font-black text-[11px] cursor-pointer border ${
                               newItem.specialSlot === s.id
                                 ? 'bg-[#C7230F] text-[#FFFFEF] border-[#C7230F]'

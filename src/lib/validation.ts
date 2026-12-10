@@ -115,8 +115,8 @@ interface DealShape {
   ends_at?: string | null
 }
 
-function dealRules<T extends z.ZodTypeAny>(schema: T) {
-  return schema.superRefine((v: DealShape, ctx) => {
+function dealRules<S extends z.ZodType<DealShape>>(schema: S) {
+  return schema.superRefine((v, ctx) => {
     if (v.discount_type === 'percentage' && v.discount_value !== undefined && v.discount_value > 100) {
       ctx.addIssue({ code: 'custom', message: 'A percentage discount cannot exceed 100%.' })
     }

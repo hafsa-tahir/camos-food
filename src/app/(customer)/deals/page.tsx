@@ -563,7 +563,7 @@ export default function DealsPage() {
               Hassle-Free Home Kitchen
             </span>
             <h2 className="text-2xl sm:text-3xl font-black text-[#C7230F] mt-2 mb-2">
-              How Camo's Subscriptions Work
+              How Camo&apos;s Subscriptions Work
             </h2>
             <p className="text-xs sm:text-sm text-[#C7230F]/80 font-bold">
               Pure home-cooked food, prepared fresh every morning and delivered piping hot to your doorstep.

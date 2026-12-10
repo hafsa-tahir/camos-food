@@ -1,14 +1,29 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useCartStore } from '@/store/cartStore'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, MapPin, Tag, ShieldCheck, ShoppingBag, CreditCard, Banknote, QrCode, Copy, Check, Upload, Sparkles } from 'lucide-react'
 import Image from 'next/image'
 import Link from 'next/link'
-import { formatPrice } from '@/lib/utils'
+import { formatPrice, errorMessage } from '@/lib/utils'
 import AuthModal from '@/components/ui/AuthModal'
 import { toast } from 'sonner'
+
+interface CheckoutCustomer {
+  id?: string
+  name?: string | null
+  email?: string | null
+  phone?: string | null
+  address?: string | null
+  account_credit?: number | string | null
+}
+interface AppliedCoupon {
+  code: string
+  discount_amount: number
+  discount_percent: number
+  is_owner_reward?: boolean
+}
 
 export default function CheckoutPage() {
   const router = useRouter()
@@ -17,7 +32,7 @@ export default function CheckoutPage() {
   const total = useCartStore((s) => s.total())
   const totalCal = useCartStore((s) => s.totalCalories())
 
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<CheckoutCustomer | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [address, setAddress] = useState('')
   const [notes, setNotes] = useState('')
@@ -28,12 +43,12 @@ export default function CheckoutPage() {
   const [copiedNum, setCopiedNum] = useState(false)
 
   const [couponCode, setCouponCode] = useState('')
-  const [appliedCoupon, setAppliedCoupon] = useState<any>(null)
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null)
   const [validatingCoupon, setValidatingCoupon] = useState(false)
   const [useRewardCredit, setUseRewardCredit] = useState(false)
   const [loadingOrder, setLoadingOrder] = useState(false)
   // One key per checkout attempt: double clicks / retries / refreshes can never create a second order.
-  const idempotencyKey = useRef<string>(crypto.randomUUID())
+  const [idempotencyKey] = useState(() => crypto.randomUUID())
   const [pendingOrder, setPendingOrder] = useState<{ id: string; needsProof: boolean } | null>(null)
 
   const jazzcashNumber = '03040266618'
@@ -58,6 +73,21 @@ export default function CheckoutPage() {
         setAuthModalOpen(true)
       })
   }, [])
+
+  // The cart is stored in the browser, so its prices can be stale. Align them with the live catalog
+  // (the server prices the order itself at checkout regardless; this only keeps what is shown honest).
+  const syncPrices = useCartStore((s) => s.syncPrices)
+  useEffect(() => {
+    fetch('/api/menu')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        const catalog = [...(res?.data?.items || []), ...(res?.data?.plans || [])]
+        if (catalog.length > 0 && syncPrices(catalog) > 0) {
+          toast.info('Some prices in your cart were updated to the current menu prices.')
+        }
+      })
+      .catch(() => {})
+  }, [syncPrices])
 
   const copyAccountNum = () => {
     navigator.clipboard.writeText(jazzcashNumber)
@@ -97,8 +127,8 @@ export default function CheckoutPage() {
 
       setAppliedCoupon(data.data)
       toast.success(data.message || 'Coupon applied!')
-    } catch (err: any) {
-      toast.error(err.message || 'Could not apply coupon')
+    } catch (err) {
+      toast.error(errorMessage(err) || 'Could not apply coupon')
       setAppliedCoupon(null)
     } finally {
       setValidatingCoupon(false)
@@ -148,7 +178,7 @@ export default function CheckoutPage() {
           payment_method: paymentMethod,
           delivery_address: address,
           ...(notes.trim() ? { notes: notes.trim() } : {}),
-          idempotency_key: idempotencyKey.current,
+          idempotency_key: idempotencyKey,
           ...(paymentMethod === 'jazzcash' ? { jazzcash_reference: transactionId.trim() } : {}),
           ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
           ...(rewardCreditToUse > 0 ? { reward_credit_used: rewardCreditToUse } : {}),
@@ -192,8 +222,8 @@ export default function CheckoutPage() {
       )
       clearCart()
       router.push('/orders?success=true')
-    } catch (err: any) {
-      toast.error(err.message || 'Error processing checkout')
+    } catch (err) {
+      toast.error(errorMessage(err) || 'Error processing checkout')
     } finally {
       setLoadingOrder(false)
     }
@@ -441,7 +471,7 @@ export default function CheckoutPage() {
                     </div>
                     <div>
                       <h2 className="font-extrabold text-base text-[#C7230F]">
-                        Camo's Reward Points Available
+                        Camo&apos;s Reward Points Available
                       </h2>
                       <p className="text-xs font-bold text-[#C7230F]/70">
                         Balance: <strong className="text-[#C7230F] font-black">PKR {availableRewardCredit}</strong>
@@ -518,7 +548,7 @@ export default function CheckoutPage() {
                 <div className="mt-3 bg-[#FFFFEF] p-4 rounded-xl border border-[#C7230F]/30 space-y-1.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-extrabold text-[#C7230F]">
-                      Code '{appliedCoupon.code}' Applied! ({appliedCoupon.discount_percent}% OFF{appliedCoupon.is_owner_reward ? ' • 20% Owner Reward' : ''})
+                      Code &apos;{appliedCoupon.code}&apos; Applied! ({appliedCoupon.discount_percent}% OFF{appliedCoupon.is_owner_reward ? ' • 20% Owner Reward' : ''})
                     </span>
                     <span className="font-black text-[#C7230F]">
                       - PKR {appliedCoupon.discount_amount}

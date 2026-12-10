@@ -38,24 +38,20 @@ import {
 import { REAL_MENU_ITEMS, WINTER_PLAN_DISHES, enrichFoodItem } from '@/lib/menuData'
 import { useCartStore } from '@/store/cartStore'
 import { formatPrice } from '@/lib/utils'
+import { useClientValue } from '@/lib/useClientValue'
 
 export default function HomepageClient() {
   const addItem = useCartStore((s) => s.addItem)
   const [popular, setPopular] = useState<FoodItem[]>([])
   const [allMenu, setAllMenu] = useState<FoodItem[]>([])
-  const [todayDay, setTodayDay] = useState<DayOfWeek>('Monday')
-  const [todayFormatted, setTodayFormatted] = useState('')
+  const todayDay = useClientValue<DayOfWeek>(getPakistanDayOfWeek, 'Monday')
+  const todayFormatted = useClientValue(getPakistanFormattedDate, '')
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
   const [email, setEmail] = useState('')
 
   useEffect(() => {
     const currentDay = getPakistanDayOfWeek()
-    setTodayDay(currentDay)
-    setTodayFormatted(getPakistanFormattedDate())
-
-    setLoading(true)
-    setError(null)
     fetch('/api/menu')
       .then((r) => {
         if (!r.ok) throw new Error('Failed to fetch menu items')
@@ -133,7 +129,7 @@ export default function HomepageClient() {
           {/* Left Text Content */}
           <div className="z-10">
             <h1 className="font-serif text-[42px] sm:text-[58px] lg:text-[70px] font-black text-[#C7230F] leading-[1.08] mb-[25px] tracking-[-1px]">
-              Taste You'll <br /> Crave Again
+              Taste You&apos;ll <br /> Crave Again
             </h1>
             <p className="text-[17px] leading-[1.7] text-[#C7230F]/80 mb-[35px] max-w-[460px] font-medium">
               Authentic Pakistani flavors, made fresh and delivered fast. Every dish crafted to bring the comfort of home straight to your door.
@@ -222,13 +218,13 @@ export default function HomepageClient() {
           <div className="text-center max-w-2xl mx-auto mb-12">
             <div className="inline-flex items-center gap-2 bg-[#C7230F] text-[#FFFFEF] font-black text-xs px-4 py-2 rounded-full uppercase tracking-wider mb-3 shadow-md">
               <Clock size={13} className="text-[#FFFFEF]" />
-              <span>TODAY'S KITCHEN SCHEDULE • {todayFormatted || todayDay}</span>
+              <span>TODAY&apos;S KITCHEN SCHEDULE • {todayFormatted || todayDay}</span>
             </div>
             <h2 className="font-serif font-black text-3xl sm:text-4xl md:text-5xl text-[#C7230F] mb-3">
-              Today's Fresh Menu
+              Today&apos;s Fresh Menu
             </h2>
             <p className="text-xs sm:text-sm text-[#C7230F]/80 font-semibold leading-relaxed">
-              As a dedicated home kitchen, our lunch & dinner menu rotates daily so every dish is prepared fresh from scratch on order. Here is what's cooking hot today:
+              As a dedicated home kitchen, our lunch & dinner menu rotates daily so every dish is prepared fresh from scratch on order. Here is what&apos;s cooking hot today:
             </p>
           </div>
 
@@ -241,7 +237,7 @@ export default function HomepageClient() {
                   <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
                     <span className="bg-[#C7230F] text-[#FFFFEF] font-black text-[11px] px-3.5 py-1.5 rounded-full uppercase tracking-wider shadow-sm flex items-center gap-1.5">
                       <UtensilsCrossed size={12} />
-                      <span>TODAY'S DESI SPECIAL</span>
+                      <span>TODAY&apos;S DESI SPECIAL</span>
                     </span>
                     <span className="text-[11px] font-black text-[#C7230F] bg-[#FFFFEF] border border-[#C7230F]/30 px-2.5 py-1 rounded-full uppercase flex items-center gap-1">
                       <Calendar size={11} />
@@ -314,7 +310,7 @@ export default function HomepageClient() {
                   <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
                     <span className="bg-[#A31C0C] text-[#FFFFEF] font-black text-[11px] px-3.5 py-1.5 rounded-full uppercase tracking-wider shadow-sm flex items-center gap-1.5">
                       <Leaf size={12} />
-                      <span>TODAY'S DIET SPECIAL</span>
+                      <span>TODAY&apos;S DIET SPECIAL</span>
                     </span>
                     <span className="text-[11px] font-black text-[#C7230F] bg-[#FFFFEF] border border-[#C7230F]/30 px-2.5 py-1 rounded-full uppercase flex items-center gap-1">
                       <Calendar size={11} />
@@ -387,7 +383,7 @@ export default function HomepageClient() {
                   <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
                     <span className="bg-[#C7230F] text-[#FFFFEF] font-black text-[11px] px-3.5 py-1.5 rounded-full uppercase tracking-wider shadow-sm flex items-center gap-1.5">
                       <Sparkles size={12} />
-                      <span>TODAY'S WINTER SPECIAL</span>
+                      <span>TODAY&apos;S WINTER SPECIAL</span>
                     </span>
                     <span className="text-[11px] font-black text-[#C7230F] bg-[#FFFFEF] border border-[#C7230F]/30 px-2.5 py-1 rounded-full uppercase flex items-center gap-1">
                       <Calendar size={11} />
@@ -826,7 +822,7 @@ export default function HomepageClient() {
                 style={{ color: '#FFFFEF' }}
                 className="font-serif font-black text-3xl sm:text-4xl leading-tight mb-4"
               >
-                Cooked the Way It's Meant to Be
+                Cooked the Way It&apos;s Meant to Be
               </h2>
 
               <p
@@ -926,7 +922,7 @@ export default function HomepageClient() {
                 style={{ color: '#C7230F' }}
                 className="text-xs sm:text-sm md:text-base leading-relaxed max-w-md mb-5 sm:mb-6 font-bold"
               >
-                Fragrant basmati rice, tender slow-cooked chicken, and authentic royal spices. Once you open the box, there's no turning back.
+                Fragrant basmati rice, tender slow-cooked chicken, and authentic royal spices. Once you open the box, there&apos;s no turning back.
               </p>
 
               <div>
@@ -1079,7 +1075,7 @@ export default function HomepageClient() {
           </div>
 
           <div style={{ color: '#FFFFEF' }} className="pt-4 border-t border-[#FFFFEF]/10 flex justify-between flex-wrap gap-2 text-xs opacity-80">
-            <p style={{ color: '#FFFFEF' }}>© Camo's Foods 2025. All rights reserved.</p>
+            <p style={{ color: '#FFFFEF' }}>© Camo&apos;s Foods 2025. All rights reserved.</p>
             <div className="flex gap-4">
               {['Privacy Policy', 'Terms of Use'].map((l) => (
                 <a key={l} href="#" style={{ color: '#FFFFEF' }} className="no-underline hover:underline">

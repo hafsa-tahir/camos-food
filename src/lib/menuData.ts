@@ -439,7 +439,9 @@ export const WINTER_PLAN_DISHES: FoodItem[] = [
   },
 ]
 
-export function enrichFoodItem(rawItem: any): FoodItem {
+type RawFoodItem = Partial<FoodItem>
+
+export function enrichFoodItem(rawItem: RawFoodItem | null | undefined): FoodItem {
   if (!rawItem) return REAL_MENU_ITEMS[0]
 
   const rawName = (rawItem.name || '').toLowerCase()
@@ -583,7 +585,7 @@ export function enrichFoodItem(rawItem: any): FoodItem {
     id: rawItem.id || matched?.id || 'camos-item',
     name: rawItem.name || matched?.name || 'Camo\'s Special Dish',
     description: rawItem.description || matched?.description || 'Authentic gourmet meal prepared fresh with 100% Halal premium ingredients.',
-    price: Number(rawItem.price) || matched?.price || 500,
+    price: rawItem.price !== undefined && rawItem.price !== null && Number.isFinite(Number(rawItem.price)) ? Number(rawItem.price) : matched?.price ?? 500, // database price is authoritative, even 0
     calories,
     protein_g,
     carbs_g,

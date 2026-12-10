@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
     }
 
     const rows = data || []
-    const isPlan = (i: any) => i.category === 'subscription' || (i.tags || []).includes('subscription')
+    const isPlan = (i: { category?: string | null; tags?: string[] | null }) => i.category === 'subscription' || (i.tags || []).includes('subscription')
     const items = rows.filter((i) => !isPlan(i)).map(enrichFoodItem)
     const plans = rows.filter((i) => isPlan(i) && i.status === 'active')
 

@@ -45,6 +45,19 @@ export const useCartStore = create<CartState>()(
 
       clearCart: () => set({ items: [] }),
 
+      syncPrices: (catalog) => {
+        let changed = 0
+        set((state) => ({
+          items: state.items.map((line) => {
+            const match = catalog.find((c) => c.id === line.food_item.id || (c.legacy_slug && c.legacy_slug === line.food_item.id))
+            if (!match || Number(match.price) === Number(line.food_item.price)) return line
+            changed++
+            return { ...line, food_item: { ...line.food_item, price: Number(match.price) } }
+          }),
+        }))
+        return changed
+      },
+
       total: () => {
         return get().items.reduce(
           (sum, item) => sum + item.food_item.price * item.quantity,

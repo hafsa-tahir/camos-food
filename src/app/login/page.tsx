@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { errorMessage } from '@/lib/utils'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, Eye, EyeOff } from 'lucide-react'
@@ -42,8 +43,8 @@ export default function LoginPage() {
         router.push(dest)
         router.refresh()
       }
-    } catch (err: any) {
-      toast.error(err?.message || 'Login failed. Please check your credentials.')
+    } catch (err) {
+      toast.error(errorMessage(err) || 'Login failed. Please check your credentials.')
     } finally {
       setLoading(false)
     }
@@ -57,7 +58,7 @@ export default function LoginPage() {
             <img src="/camos-logo-nobg.png" alt="Camo's Foods" className="h-16 w-auto mx-auto object-contain" />
           </Link>
           <h1 className="text-3xl font-black text-[#C7230F] mb-2">Welcome Back</h1>
-          <p className="text-sm font-bold text-[#C7230F]/70">Sign in to your Camo's Foods account</p>
+          <p className="text-sm font-bold text-[#C7230F]/70">Sign in to your Camo&apos;s Foods account</p>
         </div>
 
         <div className="bg-white rounded-3xl p-8 border-2 border-[#C7230F]/20 shadow-md">
@@ -122,7 +123,7 @@ export default function LoginPage() {
           </div>
 
           <div className="text-center mt-6 text-xs font-bold text-[#C7230F]/70">
-            Don't have an account?{' '}
+            Don&apos;t have an account?{' '}
             <Link href="/signup" className="text-[#C7230F] font-black no-underline hover:underline">
               Sign Up
             </Link>

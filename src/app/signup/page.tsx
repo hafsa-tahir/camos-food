@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { errorMessage } from '@/lib/utils'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowRight } from 'lucide-react'
@@ -37,8 +38,8 @@ export default function SignupPage() {
         toast.success(res.message || 'Check your email to confirm your account, then sign in.')
         router.push('/login')
       }
-    } catch (err: any) {
-      toast.error(err?.message || 'Signup failed. Please try again.')
+    } catch (err) {
+      toast.error(errorMessage(err) || 'Signup failed. Please try again.')
     } finally {
       setLoading(false)
     }
@@ -52,7 +53,7 @@ export default function SignupPage() {
             <img src="/camos-logo-nobg.png" alt="Camo's Foods" className="h-16 w-auto mx-auto object-contain" />
           </Link>
           <h1 className="text-3xl font-black text-[#C7230F] mb-2">Create Account</h1>
-          <p className="text-sm font-bold text-[#C7230F]/70">Join Camo's Foods for exclusive perks & rewards</p>
+          <p className="text-sm font-bold text-[#C7230F]/70">Join Camo&apos;s Foods for exclusive perks & rewards</p>
         </div>
 
         <div className="bg-white rounded-3xl p-8 border-2 border-[#C7230F]/20 shadow-md">
