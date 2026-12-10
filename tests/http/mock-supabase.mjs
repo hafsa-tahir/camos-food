@@ -138,6 +138,11 @@ export function startMockSupabase(state) {
         return send(200, { order_id: state.nextOrderId || '11111111-1111-4111-8111-111111111111', subtotal: 1000, discount: 0, credit_applied: 0, total: state.orderTotal ?? 1000, payment_method: a.p_payment_method, payment_status: 'pending', replayed: false })
       }
       if (url.pathname === '/rest/v1/rpc/mark_proof_submitted') return send(200, null)
+      if (url.pathname === '/rest/v1/coupons' && req.method === 'GET' && state.coupons) {
+        const m = url.search.match(/code=eq\.([A-Za-z0-9_-]+)/)
+        const c = m && state.coupons.get(m[1].toUpperCase())
+        return send(200, c ? [c] : [], { 'content-range': c ? '0-0/1' : '*/0' })
+      }
       if (url.pathname === '/rest/v1/admin_users' && req.method === 'GET') {
         const m = url.search.match(/user_id=eq\.([0-9a-f-]{36})/)
         const row = m && state.admins.get(m[1])

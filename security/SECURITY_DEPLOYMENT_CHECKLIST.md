@@ -32,7 +32,8 @@ Legend: **[BEFORE]** must be finished before production deployment. **[AFTER]** 
 
 ## 3. [BEFORE] Test the migrations on staging
 In the SQL editor of the **staging** project, in this order: `004_security_foundation.sql`, `005_financial_core.sql`,
-then (see §3a) `006_catalog_seed.sql`, then `007_storage_payment_proofs.sql`, then `008_review_followups.sql`. Each file is re-runnable.
+then (see §3a) `006_catalog_seed.sql`, then `007_storage_payment_proofs.sql`, then `008_review_followups.sql`, then
+`009_approved_reward_rules.sql`. Each file is re-runnable.
 Then verify (all must hold):
 * `SELECT count(*) FROM public.customers;` equals the pre-flight count; customer ids unchanged.
 * Credit total unchanged: `SELECT sum(account_credit) FROM customers;` equals pre-flight, and
@@ -106,9 +107,10 @@ Retention: delete proofs after the dispute window (e.g. 90 days) with a manual S
 uploads (an upload whose database registration failed is deleted immediately by the app) can be audited with
 `SELECT name FROM storage.objects WHERE bucket_id='payment-proofs' AND name NOT IN (SELECT storage_path FROM payment_proofs);`.
 
-## 11. [BEFORE] Confirm coupon and reward business rules
-Open `COUPON_AND_REWARD_RULES.md`, answer the 9 decisions, and note where each is implemented (table at the end).
-Until you answer, the defaults reproduce what the site already advertises (10 % friend, 20 % owner, no signup bonus).
+## 11. [BEFORE] Confirm legacy-balance & expiration edge cases
+The 9 core coupon & reward business rules are **approved and implemented** (`COUPON_AND_REWARD_RULES.md`). Before running
+`009_approved_reward_rules.sql` on production, confirm the two edge-case policies documented there (90-day opening lot
+from migration timestamp for legacy balances, and non-restoration of credits that expired while an order was pending).
 
 ## 12. [BEFORE] Final staging verification
 Run `npm run test:all` locally (must be green), then on the staging deployment check (the list in
@@ -123,7 +125,7 @@ Run `npm run test:all` locally (must be green), then on the staging deployment c
 * Stripe only if enabled: test-mode checkout + `stripe events resend` replay.
 
 ## 13. [BEFORE] Safely apply production migrations
-1. Backup (step 1) done minutes ago.  2. Quiet hour.  3. SQL editor, in order: `004` → `005` → `006` (checked, §3a) → `007` (verify with `scripts/storage-policy-preflight.sql`) → `008`.
+1. Backup (step 1) done minutes ago.  2. Quiet hour.  3. SQL editor, in order: `004` → `005` → `006` (checked, §3a) → `007` (verify with `scripts/storage-policy-preflight.sql`) → `008` → `009`.
 4. Run the same verification queries as §3 and compare to the pre-flight output.
 5. Migration failure? Each file is one logical unit; fix the error and re-run it (they are re-runnable). Do **not**
    restore the old policies or `increment_credit` (those are the vulnerabilities); roll forward instead.

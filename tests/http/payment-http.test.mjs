@@ -175,7 +175,7 @@ describe('checkout request handling (/api/orders)', () => {
     const rpc = JSON.parse(rpcCalls(from, 'create_order_secure')[0].body)
     assert.deepEqual(rpc.p_items, [{ key: 'camos-chicken-pulao', qty: 2 }])
     assert.equal(rpc.p_payment_method, 'cod')
-    assert.deepEqual(rpc.p_config, { friend_percent: 10, owner_self_percent: 20, owner_reward_percent: 20 })
+    assert.deepEqual(rpc.p_config, { friend_percent: 10, owner_reward_percent: 20 })
     assert.ok(!/price|total|subtotal/.test(JSON.stringify(rpc.p_items)))
   })
 
@@ -246,6 +246,19 @@ describe('checkout request handling (/api/orders)', () => {
     const codes = []
     for (let i = 0; i < 8; i++) codes.push((await order(c.cookie, base({ idempotency_key: randomUUID() }))).status)
     assert.ok(codes.includes(429), JSON.stringify(codes))
+  })
+
+  test('coupon validation rejects owner self-redemption with the exact approved message', async () => {
+    const owner = mkCustomer()
+    state.coupons = new Map([['CAMO-OWN999', { id: randomUUID(), code: 'CAMO-OWN999', owner_id: owner.id, is_active: true, times_used: 0, max_uses: 1 }]])
+    const r = await fetch(APP_URL + '/api/coupons/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: APP_URL, cookie: owner.cookie },
+      body: JSON.stringify({ code: 'CAMO-OWN999', items: [{ food_item_id: 'camos-chicken-pulao', quantity: 1 }] }),
+    })
+    assert.equal(r.status, 400)
+    const j = await r.json()
+    assert.equal(j.error, 'You cannot use your own referral coupon. Share it with a friend to earn rewards.')
   })
 })
 

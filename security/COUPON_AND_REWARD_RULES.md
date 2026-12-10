@@ -1,144 +1,89 @@
-# Coupon and reward rules
+# Coupon and reward business rules (OWNER-APPROVED)
 
-All rules live in **one file**: `src/lib/rewards/config.ts`, and are passed into the database function
-`create_order_secure()` as parameters. Percentages and PKR amounts are separate, explicitly named values.
+All rules live in **one file**: `src/lib/rewards/config.ts` and are enforced atomically inside PostgreSQL by
+`supabase/migrations/009_approved_reward_rules.sql`. Percentages and PKR amounts are separate, explicitly named values.
 
-## Rules implemented (these reproduce what the site already advertised)
+## Officially approved business rules (FINAL)
 
-| Rule | Value | Where |
-|---|---|---|
-| A **friend** redeeming someone else's code | **10 %** off the order subtotal | `friendDiscountPercent` |
-| The **owner** redeeming **their own** code | **20 %** off the order subtotal (no referral reward is paid for self-use) | `ownerSelfDiscountPercent` |
-| **Owner referral reward** when a friend's order is paid | **20 %** of that order's **subtotal**, credited as account credit (PKR) | `ownerRewardPercentOfSubtotal` |
-| Coupon usage | **single use** (`max_uses = 1`); one coupon per order | coupon row lock + `coupon_redemptions` |
-| Coupons a customer may generate | max 10 per hour, max 20 active; e-mail must be confirmed | `/api/coupons` |
-| Who sets the numbers | **the server only**. Clients can never send a discount, reward, owner id or limit | |
+| # | Rule | Approved Value / Policy | Enforcement Location |
+|---|---|---|---|
+| 1 | **Friend referral discount** | **10%** of the original order subtotal | `REWARD_CONFIG.friendDiscountPercent`, `create_order_secure()` |
+| 2 | **Coupon owner referral reward** | **20%** of the referred order's **original subtotal**, issued only after verified payment settlement | `REWARD_CONFIG.ownerRewardPercentOfSubtotal`, `settle_order_payment()` |
+| 3 | **Self-redemption** | **STRICTLY PROHIBITED** (by immutable Supabase Auth `user_id`) | `create_order_secure()` (`ERR:self_redemption_not_allowed`) & `/api/coupons/validate` |
+| 4 | **Signup reward** | **DISABLED** (PKR 0; signup never issues credit or consumes coupons) | `REWARD_CONFIG.signupReferralRewardPkr = 0`, `/api/auth/signup` |
+| 5 | **Reward calculation basis** | **Original order subtotal** (before deal discounts, coupon discounts, or credits) | `create_order_secure()` (`round(v_subtotal * v_reward_pct / 100, 2)`) |
+| 6 | **Coupon + promotional deal stacking** | **ALLOWED** (additive, capped at subtotal; payable total never negative) | `create_order_secure()` |
+| 7 | **Coupon + existing reward credit stacking** | **ALLOWED** (non-expired credits applied after discounts, FIFO earliest-expiry first) | `create_order_secure()` + `_spend_credit_fifo()` |
+| 8 | **Individual reward credit expiration** | **90 days** after issuance per individual lot (`credit_lots` + `credit_allocations`) | `_issue_credit_lot()`, `reconcile_expired_credits()` |
+| 9 | **Refunds involving already-spent rewards** | **Manual administrator review** (`needs_owner_review` + `unrecovered_reward_amount`); never deducts unrelated credits or creates negative balances | `complete_refund()` |
+| — | **Single-use coupons** | `max_uses = 1`; atomic reservation + row lock | `coupons` + `coupon_redemptions` |
+| — | **Zero-cash / 100% credit orders** | Do **not** generate referral rewards (prevents circular credit farming) | `settle_order_payment()` (`v_order.total > 0`) |
 
-## Life-cycle (money-safe)
+## Credit-lot architecture & expiration mechanics
 
-1. **Checkout** (`create_order_secure`): coupon row is locked, redemption is **reserved** (`reserved`), credit is
-   **spent atomically** (balance can never go negative), order + items + pending subscriptions are written in one
-   database transaction. If anything fails everything rolls back.
-2. **Payment verified** (admin verifies JazzCash/COD, or Stripe webhook after amount/currency checks) →
-   `settle_order_payment()`: redemption becomes `redeemed`, `coupons.times_used` increments, the owner's reward is
-   credited **exactly once** (unique index on the redemption id), subscriptions activate.
-3. **Cancelled / rejected / expired / failed** → `_release_order_holds()`: reservation is released (coupon usable
-   again), spent credit is returned (ledger entry, once).
-4. **Refunded** (`refund_order`, admin only): credit spent is returned; the owner's reward is reversed **if the owner
-   still has it**. If the owner already spent it, it is **not** clawed back into a negative balance; the redemption is
-   flagged `needs_owner_review` for you to decide.
+1. **Issuance (`_issue_credit_lot`):** Every reward credit (or positive admin adjustment) creates both an append-only `credit_ledger` row and a `credit_lots` row with `expires_at = issued_at + interval '90 days'`.
+2. **FIFO spending (`_spend_credit_fifo`):** Checkout locks the customer row, immediately reconciles overdue lots via `reconcile_expired_credits(p_customer)`, and spends active non-expired lots ordered by **`expires_at ASC, issued_at ASC, id ASC`** (earliest-expiring first). Every slice is recorded in `credit_allocations`.
+3. **Immediate expiry:** Expired credits become unspendable the instant `expires_at <= now()`, even if scheduled cleanup has not run. Expiration creates an idempotent `'expiration'` ledger entry (`idempotency_key = 'expire:' || lot.id::text`) and never double-expires or deletes history.
+4. **Optional scheduled batch cleanup (`pg_cron`):** If `pg_cron` is enabled on your Supabase plan, you may schedule a daily batch job (no paid external service needed):
+   ```sql
+   SELECT cron.schedule('camos-expire-credits', '5 19 * * *', $$SELECT public.reconcile_expired_credits(NULL, 500);$$);
+   ```
+   *(19:05 UTC = 00:05 Asia/Karachi.)* Opportunistic reconciliation before every financial operation ensures correctness even without cron.
 
-Every credit movement is a row in `credit_ledger` (append-only). `customers.account_credit` is only ever changed by the
-ledger functions; a test asserts balance = sum(ledger) for every customer.
-Existing balances are preserved: migration 005 writes one `opening_balance` ledger row per customer with credit.
+## Edge-case policies for owner confirmation before production migration
 
-## Contradictions found in the old code (resolved conservatively)
+*(The 9 core business rules above are final and approved. Only the two migration/expiration edge cases below remain for owner confirmation.)*
 
-| Old behaviour | Conflict | What the new code does |
-|---|---|---|
-| Orders API credited the owner **PKR = 20 % of subtotal at order creation** (even unpaid) | reward before payment | Reward only after verified payment |
-| Stripe webhook credited `owner_reward_amount` (DB default **200**) | field used as PKR; the same column is shown as "20 %" in the UI and used as a percentage elsewhere | `owner_reward_amount` is no longer used for any maths (kept only so the coupons page still renders "20%"). |
-| Signup with a code paid the owner a **fixed PKR 200** and consumed the coupon | two different reward formulas for one coupon; friend lost the code | **Disabled** (`signupReferralRewardPkr = 0`). Code is applied at checkout instead. |
-| DB default `owner_reward_amount = 200`, `max_uses = 10` vs code `max_uses = 1` | inconsistent | Code creates single-use coupons; DB defaults are irrelevant. |
-
-## ⚠️ OWNER DECISIONS REQUIRED before going live (nothing below is silently invented)
-
-Mark each with your choice; defaults shown are what the code does **today**.
-
-1. **Signup reward.** Should signing up with a referral code pay the code owner anything? *(Default: no. Old code paid PKR 200.)*
-2. **Signup vs purchase reward.** If yes to (1), may one friend generate both? *(n/a while (1) is no.)*
-3. **Self-redemption.** Owner gets 20 % off own code, no reward. Keep? *(Default: yes.)*
-4. **Reward base.** 20 % of order **subtotal** (default, matches old code) vs of the **cash actually paid** (after discounts/credit)?
-   The current default means a friend's 10 % discount does not reduce the owner's reward.
-5. **Stacking.** Coupon % + deal discount + credit are currently **additive**, each capped so the total never goes below 0.
-   Coupon % is taken from the subtotal (not after the deal). Confirm or change.
-6. **Orders fully paid with credit** do **not** earn the owner a reward (prevents a credit→reward loop). Confirm.
-7. **Expiry.** Rewards and coupons never expire today. Add an expiry?
-8. **Refund of a reward the owner already spent** → flagged for you (see above). Confirm that is the policy you want.
-9. **COD.** Reward is issued when an admin clicks *Verify payment* ("cash collected"). Confirm.
-
-To change a percentage: edit `src/lib/rewards/config.ts` (one place) and redeploy; no database change is needed.
-
+1. **Legacy historical balances (pre-migration 009):** Existing customer balances lack reliable historical issuance dates. Migration `009` preserves 100% of every existing balance and gives it a full **90-day validity window starting from the production migration timestamp** (`source = 'opening_balance'`). Confirm before running `009` on production.
+2. **Credit that expires while an order is pending/refunded:** Cancelling or refunding restores each allocation to its **original `credit_lots` row** with its **original `expires_at`** (never restarting 90 days). If that original lot has already passed its 90-day expiry while the order was pending, it is **not** restored as spendable credit (an auditable release + expiration pair is recorded). Confirm if you want this strict policy or a grace window.
 
 ---
 
-## Plain-language summary of every financial rule that is implemented today
+## Worked financial examples
 
-1. **A friend uses someone else's coupon**: the friend pays 10 % less on the *whole items total* (before any deal or credit).
-2. **You use your own coupon**: you pay 20 % less; nobody receives a reward for it.
-3. **Reward for the code owner**: after the friend's payment is *confirmed* (Stripe webhook, or an admin clicking
-   Verify for JazzCash / Cash on Delivery), the owner receives account credit equal to 20 % of the friend's *items
-   total*, once. If the friend's order is cancelled or rejected first, no reward is ever created.
-4. **Account credit**: can be spent at checkout; the server uses the smaller of (what you ask for, what you have,
-   what you still owe). It is taken immediately and **given back** if the order is cancelled/rejected/expires.
-5. **Deal discounts**: only if the deal is active, inside its dates, the order meets the deal minimum, and only on
-   the products/category the deal covers; capped by the deal maximum and never above the eligible amount.
-6. **Stacking**: deal + coupon + credit are *added* (each computed from the items total; total can never go below 0).
-7. **One use per coupon**; two people clicking at the same instant cannot both get it (proved with real concurrent
-   connections, see `security/SECURITY_TEST_REPORT.md`).
-8. **Orders fully paid with credit** pay no referral reward (prevents earn-spend loops).
-9. **Refund**: spent credit returns to the customer; the owner's reward is taken back only if the owner still has
-   it, otherwise the order is flagged `needs_owner_review` (no negative balances, nothing silently forgiven).
-10. **Signup bonus**: none (old code gave PKR 200; disabled until you decide).
+### 1. PKR 500 order (Friend uses Owner's coupon, Cash on Delivery)
+- Original subtotal: **PKR 500**
+- Friend referral discount (10%): **- PKR 50** → Payable: **PKR 450**
+- At checkout: coupon `reserved`, Owner reward: **PKR 0**.
+- After Admin verifies cash collected: coupon `redeemed`, Owner receives a **PKR 100** `credit_lots` entry (20% of PKR 500 subtotal) expiring in **90 days**.
 
-## Where each UNCONFIRMED rule is implemented (change here once you decide)
+### 2. PKR 1,000 order (Friend uses Owner's coupon, JazzCash)
+- Original subtotal: **PKR 1,000**
+- Friend referral discount (10%): **- PKR 100** → Payable: **PKR 900**
+- Customer uploads proof (`proof_submitted`) → Owner reward still **PKR 0**.
+- Admin verifies PKR 900 received → Owner receives **PKR 200** (20% of PKR 1,000 original subtotal), valid 90 days.
 
-| Open decision | Current behaviour | Exact location to change |
-|---|---|---|
-| Friend discount % | 10 | `src/lib/rewards/config.ts` -> `friendDiscountPercent` |
-| Owner self-use discount % | 20 | `src/lib/rewards/config.ts` -> `ownerSelfDiscountPercent` |
-| Owner reward % | 20 | `src/lib/rewards/config.ts` -> `ownerRewardPercentOfSubtotal` |
-| Signup reward (PKR) | 0 (disabled) | `src/lib/rewards/config.ts` -> `signupReferralRewardPkr` (nothing consumes it yet: enabling it also needs new code) |
-| Reward base (subtotal vs cash paid) | subtotal | `supabase/migrations/005_financial_core.sql`: `create_order_secure`, where `reward_amount` is computed (`round(v_subtotal * v_reward_pct / 100, 2)`) |
-| Stacking order of deal / coupon / credit | additive on the items total | same function: `v_coupon_discount := round(v_subtotal * v_coupon_pct / 100, 2)` and the `v_remaining` line |
-| No reward on fully-credit orders | enforced | `settle_order_payment`: `AND v_order.total > 0` |
-| Coupon / reward expiry | none | would need a column + checks in `create_order_secure` and `settle_order_payment` |
-| Refund of an already-spent reward | flag for owner | `refund_order`: the `needs_owner_review` branch |
-| COD reward timing | when an admin verifies cash collected | `src/app/api/admin/orders/[id]/payment/route.ts` (verify action) -> `settle_order_payment` |
+### 3. PKR 2,000 order (Owner tries self-redemption vs. Friend redeems)
+- **Owner attempts to use own code:** **REJECTED** (`HTTP 400`, `"You cannot use your own referral coupon. Share it with a friend to earn rewards."`). Coupon stays active; no discount; no balance change.
+- **Friend uses Owner's code:** Friend pays **PKR 1,800** (-10% = PKR 200). After verified payment, Owner earns **PKR 400** (20% of PKR 2,000 original subtotal), valid 90 days.
 
-**Do not go live until you have ticked decisions 1-9 above.** The migration files are not applied to production, so
-changing `005_financial_core.sql` now is free; after it is applied, change rules with a new migration instead.
+### 4. Promotional deal + referral coupon stacking (PKR 1,000 order)
+- Original subtotal: **PKR 1,000**
+- Eligible storewide promotional deal: **- PKR 100**
+- Friend referral coupon (10% of PKR 1,000): **- PKR 100**
+- Payable total: **PKR 800**
+- After verified payment: Owner earns **PKR 200** (20% of original PKR 1,000 subtotal).
 
----
+### 5. Promotional deal + coupon + reward credit stacking (PKR 1,000 order)
+- Original subtotal: **PKR 1,000**
+- Promotional deal: **- PKR 100**; Friend coupon (10%): **- PKR 100** → Remaining payable: **PKR 800**
+- Customer applies **PKR 200** of existing non-expired reward credit → Final payable: **PKR 600**
+- After verified payment: Owner earns **PKR 200** (20% of original PKR 1,000 subtotal).
 
-## Worked examples (current defaults: 10% friend discount, 20% owner self-discount, 20% owner reward of subtotal)
+### 6. Individual 90-day reward expiration
+- Day 1: Customer earns **PKR 200** (Lot A, expires Day 91).
+- Day 30: Customer earns **PKR 150** (Lot B, expires Day 120).
+- Day 91: Lot A expires immediately (**PKR 200** deducted via `'expiration'` ledger entry; status `'expired'`). Customer's available balance is now **PKR 150** (Lot B remains untouched until Day 120).
 
-### Example 1: Order of PKR 500 (Friend uses Owner's coupon, Cash on Delivery)
-1. **Checkout (`create_order_secure`):**
-   - Subtotal: **PKR 500**
-   - Friend discount (10% of 500): **- PKR 50**
-   - Payable total: **PKR 450**
-   - Coupon status: `reserved` (cannot be used by anyone else while pending).
-   - Owner reward balance change at checkout: **PKR 0** (unpaid orders never pay rewards).
-2. **Admin verifies cash collected (`settle_order_payment`):**
-   - Payment status becomes `verified`.
-   - Coupon status becomes `redeemed`, `times_used = 1`, `is_active = false`.
-   - Owner receives **PKR 100** (20% of PKR 500 subtotal) via `credit_ledger` (`type = 'referral_reward'`).
-3. **If the order is cancelled before payment (`cancel_order_unpaid`):**
-   - Coupon reservation becomes `released` (usable again). Owner receives **PKR 0**.
+### 7. Partial credit spending (FIFO earliest-expiry first)
+- Customer holds Lot A (**PKR 100**, expires in 10 days) and Lot B (**PKR 150**, expires in 80 days) → Total PKR 250.
+- Customer spends **PKR 120** on an order: **PKR 100** is taken from Lot A (now `spent`, remaining 0) and **PKR 20** from Lot B (still `active`, remaining **PKR 130**, still expiring in 80 days).
 
-### Example 2: Order of PKR 1,000 (Friend uses Owner's coupon + PKR 200 existing account credit, JazzCash)
-1. **Checkout (`create_order_secure`):**
-   - Subtotal: **PKR 1,000**
-   - Friend discount (10% of 1,000): **- PKR 100**
-   - Remaining before credit: **PKR 900**
-   - Account credit applied: **- PKR 200** (deducted atomically via `credit_ledger`, `type = 'credit_spent'`).
-   - Payable total via JazzCash: **PKR 700**
-   - Owner reward at checkout: **PKR 0**.
-2. **Customer uploads screenshot** -> payment status becomes `proof_submitted`. Still **PKR 0** reward.
-3. **Admin verifies JazzCash receipt of PKR 700 (`settle_order_payment`):**
-   - Owner receives **PKR 200** (20% of PKR 1,000 subtotal; **UNCONFIRMED RULE #4**: if you prefer 20% of actual cash paid PKR 700 = PKR 140, change `reward_amount` in `005_financial_core.sql`).
-4. **If Admin later refunds the order (`refund_order`):**
-   - Friend's **PKR 200** spent credit is returned (`credit_refund`).
-   - Owner's **PKR 200** reward is reversed (`reward_reversal`) if Owner still has >= PKR 200 balance; otherwise flagged `needs_owner_review` (never driven negative).
-
-### Example 3: Order of PKR 2,000 (Owner redeems their OWN coupon vs. Friend paying 100% with credit)
-- **Case 3a — Owner uses their own coupon (self-redemption, UNCONFIRMED RULE #3):**
-  - Subtotal: **PKR 2,000**
-  - Owner self-discount (20% of 2,000): **- PKR 400**
-  - Payable total: **PKR 1,600**
-  - Referral reward after payment: **PKR 0** (self-use never mints a referral reward).
-- **Case 3b — Friend uses Owner's coupon on PKR 2,000 order, and covers the remaining PKR 1,800 entirely with account credit:**
-  - Subtotal: **PKR 2,000**, Friend discount: **- PKR 200**, Credit applied: **- PKR 1,800**, Payable total: **PKR 0**.
-  - Payment method becomes `credit` and settles immediately.
-  - Referral reward to Owner: **PKR 0** (because `total = 0`, preventing circular credit-to-reward farming; **UNCONFIRMED RULE #6**).
+### 8. Refund after referral reward has already been spent
+- Friend's PKR 1,000 order settles → Owner earns Lot R (**PKR 200**).
+- Owner spends **PKR 120** of Lot R (PKR 80 remains on Lot R) and also holds **PKR 500** of unrelated credit.
+- Friend's order is refunded (two-step `request_refund` → `complete_refund`):
+  - Only the **PKR 80** unspent remainder of Lot R is reversed (`reward_reversal`).
+  - Owner's unrelated **PKR 500** is **untouched**; balance stays **PKR 500** (never negative).
+  - `coupon_redemptions` records `reward_reversal_status = 'needs_owner_review'` and `unrecovered_reward_amount = 120.00` for manual administrator review.
+  - If Lot R had already **expired** before the refund, **PKR 0** is deducted (`reward_reversal_status = 'already_expired'`) so it is never deducted twice.

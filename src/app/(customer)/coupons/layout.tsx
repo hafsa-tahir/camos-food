@@ -3,7 +3,7 @@ import type { Metadata } from 'next'
 export const metadata: Metadata = {
   title: 'Referral Rewards & Discount Coupons',
   description:
-    'Share your referral code to give friends 10% off and earn 20% off rewards. Redeem promo coupons on your favorite halal dishes at Camo\'s Foods.',
+    'Share your referral code with a friend. They get 10% off and you earn 20% of their original order subtotal in reward credits (valid 90 days) after verified payment.',
   alternates: {
     canonical: '/coupons',
   },

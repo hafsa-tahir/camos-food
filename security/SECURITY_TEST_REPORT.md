@@ -13,10 +13,10 @@ ran against your live Supabase project, Stripe, or any production data.
 | 2 | Dependency tree check | `npm ls --depth=0` | - | - | - | 0 | Local `node_modules` |
 | 3 | Type check | `npx tsc --noEmit` | - | - | - | 0 | Local TS 5.9.3 |
 | 4 | ESLint | `npx eslint src` | 0 errors | 0 errors | - | 0 | 64 warnings (pre-existing unused vars / `<img>`) |
-| 5 | Unit + static + migration guards | `npm run test:unit` | **45** | 0 | 0 | 0 | Pure Node (23 unit, 14 static, 8 migration guards) |
-| 6 | PGlite database security tests | `npm run test:db` | **27** | 0 | 0 | 0 | In-process PGlite WASM (single connection) |
-| 7 | Real PostgreSQL 17 (concurrency + RLS + legacy migration + preflight) | `npm run test:pg` | **46** | 0 | 0 | 0 | Real PostgreSQL 17.12, independent TCP connections (20 concurrency, 14 RLS, 12 migration) |
-| 8 | HTTP security + auth + payment tests | `npm run test:app` (part 1) | **64** | 0 | 0 | 0 | Built app (`next start`) + **local mock of Supabase** (32 HTTP, 16 auth, 16 payment/checkout) |
+| 5 | Unit + static + migration guards | `npm run test:unit` | **47** | 0 | 0 | 0 | Pure Node (23 unit, 14 static, 10 migration guards incl. 008 & 009) |
+| 6 | PGlite database security tests | `npm run test:db` | **30** | 0 | 0 | 0 | In-process PGlite WASM (incl. no self-redemption, stacking, 90d FIFO expiry, refund edge cases) |
+| 7 | Real PostgreSQL 17 (concurrency + RLS + legacy migration + preflight) | `npm run test:pg` | **53** | 0 | 0 | 0 | Real PostgreSQL 17.12, independent TCP connections (27 concurrency incl. expiry/spend/refund/proof/coupon/webhook races, 14 RLS, 12 migration) |
+| 8 | HTTP security + auth + payment tests | `npm run test:app` (part 1) | **71** | 0 | 0 | 0 | Built app (`next start`) + **local mock of Supabase** (34 HTTP, 20 auth, 17 payment/checkout/coupon-validate) |
 | 9 | Browser regression smoke (desktop + mobile) | `npm run test:app` (part 2) | **27** | 0 | 0 | 0 | Headless Chrome via `playwright-core` + **local mock of Supabase** (11 pages × 2 viewports + 5 admin gating tests) |
 | 10 | SQL mutation testing (isolated copies) | `node scripts/mutation-check.mjs` | **12/13 caught** | 0 gaps | 0 | 0 | 1 equivalent mutant (`M3`: CHECK still blocks); `M3b` caught; authoritative SQL hash unchanged (`c0f6a96a35b4b3a9`) |
 | 11 | Production build | `npx next build` | 41 pages | 0 | - | 0 | Next.js 16.5.1, Proxy recognised |
@@ -27,7 +27,7 @@ ran against your live Supabase project, Stripe, or any production data.
 | 16 | Actual Supabase integration tests | - | **NOT TESTED** | - | - | - | No isolated Supabase project or Docker available locally |
 | 17 | Gitleaks | - | **NOT RUN** | - | - | - | `gitleaks` binary not installed locally |
 
-**Total automated tests executed in the final run:** 45 + 27 + 46 + 64 + 27 = **209 tests, 0 failed, 0 skipped**.
+**Total automated tests executed in the final run:** 47 + 30 + 53 + 71 + 27 = **228 tests, 0 failed, 0 skipped**.
 
 ## 2. Real PostgreSQL 17 concurrency test report (`tests/pg/concurrency.test.mjs`)
 

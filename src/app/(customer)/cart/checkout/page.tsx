@@ -22,7 +22,6 @@ interface AppliedCoupon {
   code: string
   discount_amount: number
   discount_percent: number
-  is_owner_reward?: boolean
 }
 
 export default function CheckoutPage() {
@@ -548,16 +547,14 @@ export default function CheckoutPage() {
                 <div className="mt-3 bg-[#FFFFEF] p-4 rounded-xl border border-[#C7230F]/30 space-y-1.5">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-extrabold text-[#C7230F]">
-                      Code &apos;{appliedCoupon.code}&apos; Applied! ({appliedCoupon.discount_percent}% OFF{appliedCoupon.is_owner_reward ? ' • 20% Owner Reward' : ''})
+                      Code &apos;{appliedCoupon.code}&apos; Applied! ({appliedCoupon.discount_percent}% OFF)
                     </span>
                     <span className="font-black text-[#C7230F]">
                       - PKR {appliedCoupon.discount_amount}
                     </span>
                   </div>
                   <p className="text-[11px] text-[#C7230F]/80 font-bold leading-normal">
-                    {appliedCoupon.is_owner_reward
-                      ? '✓ Your reward discount is applied to your payable total (final amount is confirmed by the server at checkout).'
-                      : 'Single-use referral key: it is reserved for this order. Your referrer receives their reward once your payment is verified.'}
+                    Single-use referral key: it is reserved for this order. Your referrer earns 20% of your original subtotal once your payment is verified.
                   </p>
                 </div>
               )}
@@ -612,7 +609,7 @@ export default function CheckoutPage() {
               {appliedCoupon && (
                 <div className="flex justify-between text-[#C7230F] font-extrabold">
                   <span>
-                    Discount ({appliedCoupon.code} • {appliedCoupon.discount_percent}%{appliedCoupon.is_owner_reward ? ' Reward' : ''})
+                    Discount ({appliedCoupon.code} • {appliedCoupon.discount_percent}%)
                   </span>
                   <span className="font-black">- {formatPrice(appliedCoupon.discount_amount)}</span>
                 </div>

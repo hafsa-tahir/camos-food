@@ -269,13 +269,112 @@ describe('E. Coupons, referral rewards and settlement', () => {
     await assert.rejects(createOrder(db, f2.id, { items: [{ key: p, qty: 1 }], coupon: 'NOSUCHCODE' }), /ERR:invalid_coupon/)
   })
 
-  test('owner redeeming their own coupon gets 20% and no referral reward', async () => {
-    const owner = await addCustomer(db, 'SelfOwner')
+  test('owner redeeming their own coupon is STRICTLY REJECTED and leaves coupon & balances untouched', async () => {
+    const owner = await addCustomer(db, 'SelfOwner', { credit: 100 })
     await newCoupon(owner.id, 'SELF0001')
-    const r = await createOrder(db, owner.id, { items: [{ key: p, qty: 1 }], coupon: 'SELF0001' })
-    assert.equal(Number(r.discount), 200)
+    await assert.rejects(
+      createOrder(db, owner.id, { items: [{ key: p, qty: 1 }], coupon: 'SELF0001' }),
+      /ERR:self_redemption_not_allowed/
+    )
+    const cp = await one("SELECT is_active, times_used FROM public.coupons WHERE code='SELF0001'")
+    assert.deepEqual(cp, { is_active: true, times_used: 0 })
+    assert.equal((await one("SELECT count(*)::int AS n FROM public.coupon_redemptions")).n >= 0, true)
+    assert.equal((await one("SELECT count(*)::int AS n FROM public.coupon_redemptions r JOIN public.coupons c ON c.id=r.coupon_id WHERE c.code='SELF0001'")).n, 0)
+    assert.equal(await balance(owner.id), 100, 'balance untouched')
+  })
+
+  test('stacking: promotional deal + 10% friend coupon + reward credit stack; owner still earns 20% of original subtotal', async () => {
+    const owner = await addCustomer(db, 'StackOwner')
+    const friend = await addCustomer(db, 'StackFriend', { credit: 200 })
+    await newCoupon(owner.id, 'STACK001')
+    const dealId = (await one("INSERT INTO public.deals (title, discount_type, discount_value, applies_to, min_order_amount) VALUES ('10% Storewide Deal', 'percentage', 10, 'storewide', 500) RETURNING id")).id
+    // Subtotal 1000 - deal 100 - friend coupon 100 = 800 remaining; credit 200 -> payable 600
+    const r = await createOrder(db, friend.id, { items: [{ key: p, qty: 1 }], deal: dealId, coupon: 'STACK001', credit: 200 })
+    assert.equal(Number(r.subtotal), 1000)
+    assert.equal(Number(r.credit_applied), 200)
+    assert.equal(Number(r.total), 600)
     await db.query('SELECT public.settle_order_payment($1,NULL,NULL,NULL)', [r.order_id])
-    assert.equal(await balance(owner.id), 0)
+    // Owner earns 20% of ORIGINAL subtotal (1000) = 200
+    assert.equal(await balance(owner.id), 200)
+    const lot = await one('SELECT original_amount, remaining_amount, expires_at, issued_at FROM public.credit_lots WHERE customer_id=$1', [owner.id])
+    assert.equal(Number(lot.original_amount), 200)
+    assert.equal(Number(lot.remaining_amount), 200)
+    const diffDays = (new Date(lot.expires_at).getTime() - new Date(lot.issued_at).getTime()) / (1000 * 60 * 60 * 24)
+    assert.ok(Math.abs(diffDays - 90) < 0.01, `expected 90-day expiry, got ${diffDays}`)
+  })
+
+  test('individual 90-day expiration, FIFO earliest-expiry spending, and cancellation preserving original expiry', async () => {
+    const admin = await addAdmin(db, 'ExpAdmin')
+    const c = await addCustomer(db, 'ExpCustomer')
+    // Issue Lot A (100, expires in 10 days) and Lot B (150, expires in 80 days) and Lot C (50, ALREADY expired)
+    await db.query("SELECT public.admin_adjust_credit($1, 100, 'lot A soon', $2, 'lot-a-key-01')", [c.id, admin.id])
+    await db.query("SELECT public.admin_adjust_credit($1, 150, 'lot B later', $2, 'lot-b-key-02')", [c.id, admin.id])
+    await db.query("SELECT public.admin_adjust_credit($1, 50, 'lot C past', $2, 'lot-c-key-03')", [c.id, admin.id])
+    const lots = (await db.query('SELECT id, original_amount FROM public.credit_lots WHERE customer_id=$1 ORDER BY created_at ASC', [c.id])).rows
+    await db.query("UPDATE public.credit_lots SET expires_at = now() + interval '10 days' WHERE id=$1", [lots[0].id])
+    await db.query("UPDATE public.credit_lots SET expires_at = now() + interval '80 days' WHERE id=$1", [lots[1].id])
+    await db.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 minute' WHERE id=$1", [lots[2].id])
+    const origExpA = (await one('SELECT expires_at FROM public.credit_lots WHERE id=$1', [lots[0].id])).expires_at
+
+    // Checkout asks for 300: Lot C (50, expired) is excluded immediately! Spends 120: 100 from Lot A (FIFO) + 20 from Lot B.
+    const r = await createOrder(db, c.id, { items: [{ key: p, qty: 1 }], credit: 120 })
+    assert.equal(Number(r.credit_applied), 120)
+    assert.equal(await balance(c.id), 130, '250 valid - 120 spent = 130; 50 expired excluded')
+    assert.equal(Number((await one('SELECT remaining_amount FROM public.credit_lots WHERE id=$1', [lots[0].id])).remaining_amount), 0, 'earliest lot A spent first')
+    assert.equal(Number((await one('SELECT remaining_amount FROM public.credit_lots WHERE id=$1', [lots[1].id])).remaining_amount), 130, 'later lot B partially spent')
+    assert.equal((await one('SELECT status FROM public.credit_lots WHERE id=$1', [lots[2].id])).status, 'expired')
+
+    // Reconcile again -> idempotent (never double-expires)
+    const rec2 = (await one('SELECT public.reconcile_expired_credits($1) AS r', [c.id])).r
+    assert.equal(rec2.expired_lots, 0)
+    assert.equal(await balance(c.id), 130)
+
+    // Cancel order -> restores Lot A (100) and Lot B (20) with ORIGINAL expires_at preserved (never restarted)
+    await db.query("SELECT public.cancel_order_unpaid($1, NULL, 'cancelled', 'cancelled')", [r.order_id])
+    assert.equal(await balance(c.id), 250)
+    const lotAAfter = await one('SELECT remaining_amount, expires_at FROM public.credit_lots WHERE id=$1', [lots[0].id])
+    assert.equal(Number(lotAAfter.remaining_amount), 100)
+    assert.equal(new Date(lotAAfter.expires_at).getTime(), new Date(origExpA).getTime(), 'original expiry preserved')
+
+    // If Lot A expires WHILE an order holding it is pending, cancelling does NOT restore it as spendable
+    const r2 = await createOrder(db, c.id, { items: [{ key: p, qty: 1 }], credit: 100 })
+    await db.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 minute' WHERE id=$1", [lots[0].id])
+    await db.query("SELECT public.cancel_order_unpaid($1, NULL, 'expired while pending', 'cancelled')", [r2.order_id])
+    assert.equal(await balance(c.id), 150, 'only non-expired Lot B remains spendable')
+  })
+
+  test('refund edge cases: expired reward not double-deducted; partially spent reward flags unrecovered_reward_amount without touching unrelated credit', async () => {
+    const admin = await addAdmin(db, 'RefEdgeAdmin')
+    // Case A: referral reward expired before refund -> NOT deducted twice
+    const oA = await addCustomer(db, 'ExpRefOwner', { credit: 500 })
+    const fA = await addCustomer(db, 'ExpRefFriend')
+    await newCoupon(oA.id, 'EXPREF01')
+    const rA = await createOrder(db, fA.id, { items: [{ key: p, qty: 1 }], coupon: 'EXPREF01' })
+    await db.query('SELECT public.settle_order_payment($1,$2,NULL,NULL)', [rA.order_id, admin.id])
+    assert.equal(await balance(oA.id), 700)
+    await db.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 day' WHERE order_id=$1 AND source='referral_reward'", [rA.order_id])
+    await db.query("SELECT public.request_refund($1,$2,'late refund',NULL)", [rA.order_id, admin.id])
+    await db.query("SELECT public.complete_refund($1,$2,'CASH-EXP-1',NULL,FALSE)", [rA.order_id, admin.id])
+    assert.equal(await balance(oA.id), 500, 'unrelated 500 balance untouched; expired 200 deducted only once')
+    const redA = await one('SELECT reward_reversal_status, unrecovered_reward_amount FROM public.coupon_redemptions WHERE order_id=$1', [rA.order_id])
+    assert.equal(redA.reward_reversal_status, 'already_expired')
+    assert.equal(Number(redA.unrecovered_reward_amount), 0)
+
+    // Case B: owner spent 120 of the 200 reward (80 left on that lot) + also has 500 unrelated credit -> refund recovers ONLY the 80 from that lot and flags 120 for manual review
+    const oB = await addCustomer(db, 'PartRefOwner')
+    const fB = await addCustomer(db, 'PartRefFriend')
+    await newCoupon(oB.id, 'PARTREF1')
+    const rB = await createOrder(db, fB.id, { items: [{ key: p, qty: 1 }], coupon: 'PARTREF1' })
+    await db.query('SELECT public.settle_order_payment($1,$2,NULL,NULL)', [rB.order_id, admin.id])
+    await createOrder(db, oB.id, { items: [{ key: p, qty: 1 }], credit: 120 }) // spends 120 of the 200 reward lot -> 80 left
+    await db.query("SELECT public.admin_adjust_credit($1, 500, 'unrelated credit', $2, 'unrel-500-key')", [oB.id, admin.id])
+    assert.equal(await balance(oB.id), 580)
+    await db.query("SELECT public.request_refund($1,$2,'refund after partial spend',NULL)", [rB.order_id, admin.id])
+    await db.query("SELECT public.complete_refund($1,$2,'CASH-PART-1',NULL,FALSE)", [rB.order_id, admin.id])
+    assert.equal(await balance(oB.id), 500, 'only the 80 remaining in THAT lot reversed; unrelated 500 untouched')
+    const redB = await one('SELECT reward_reversal_status, unrecovered_reward_amount FROM public.coupon_redemptions WHERE order_id=$1', [rB.order_id])
+    assert.equal(redB.reward_reversal_status, 'needs_owner_review')
+    assert.equal(Number(redB.unrecovered_reward_amount), 120)
   })
 
   test('cancelling releases the coupon reservation and returns spent credit', async () => {

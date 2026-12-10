@@ -102,7 +102,7 @@ export default function SignupPage() {
 
             <div>
               <label className="block text-xs font-black text-[#C7230F] uppercase tracking-wider mb-2">
-                Referral Code (Optional — Get 10% OFF)
+                Referral Code (Optional — apply at checkout for 10% OFF)
               </label>
               <input
                 type="text"

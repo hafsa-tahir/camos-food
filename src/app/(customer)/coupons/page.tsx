@@ -18,6 +18,23 @@ interface CouponItem {
   created_at?: string
 }
 
+interface CreditLot {
+  id: string
+  original_amount: number
+  remaining_amount?: number
+  issued_at: string
+  expires_at: string
+  source: string
+}
+
+function formatKarachiDate(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-PK', { timeZone: 'Asia/Karachi', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso))
+  } catch {
+    return iso.slice(0, 10)
+  }
+}
+
 export default function CouponsPage() {
   const [codesList, setCodesList] = useState<CouponItem[]>([])
   const [newlyGeneratedCode, setNewlyGeneratedCode] = useState<string | null>(null)
@@ -27,6 +44,8 @@ export default function CouponsPage() {
   const [generating, setGenerating] = useState(false)
   const [user, setUser] = useState<{ name?: string; email?: string } | null>(null)
   const [accountCredit, setAccountCredit] = useState(0)
+  const [creditLots, setCreditLots] = useState<CreditLot[]>([])
+  const [expiredCredits, setExpiredCredits] = useState<CreditLot[]>([])
   const [authChecked, setAuthChecked] = useState(false)
   const [authModalOpen, setAuthModalOpen] = useState(false)
 
@@ -65,6 +84,8 @@ export default function CouponsPage() {
       if (res?.account_credit !== undefined) {
         setAccountCredit(Number(res.account_credit))
       }
+      if (Array.isArray(res?.credit_lots)) setCreditLots(res.credit_lots)
+      if (Array.isArray(res?.expired_credits)) setExpiredCredits(res.expired_credits)
     } catch (e) {
       console.error('Failed to load coupons:', e)
       setCodesList([])
@@ -180,7 +201,7 @@ export default function CouponsPage() {
             Referral & Discount Keys
           </h1>
           <p className="text-xs sm:text-sm text-[#C7230F]/80 font-medium leading-relaxed">
-            Generate unique promo codes to share with friends. When your friends redeem your key, they get <strong className="text-[#C7230F] font-extrabold">10% OFF</strong> and you earn <strong className="text-[#C7230F] font-extrabold">20% REWARD POINTS</strong>!
+            Share your referral code with a friend. They get <strong className="text-[#C7230F] font-extrabold">10% OFF</strong>, and you earn <strong className="text-[#C7230F] font-extrabold">20%</strong> of their original order subtotal after their payment is verified. You cannot redeem your own referral code.
           </p>
         </div>
 
@@ -200,8 +221,22 @@ export default function CouponsPage() {
                   PKR {accountCredit}
                 </div>
                 <p className="text-xs font-bold text-[#C7230F]/70 mt-1">
-                  Earned from friend referral orders • Spend instantly at checkout for cash discounts!
+                  Reward credits are valid for 90 days from the date they are earned. Oldest credits are spent first at checkout.
                 </p>
+                {creditLots.length > 0 && (
+                  <div className="mt-2 space-y-0.5 text-[11px] font-bold text-[#C7230F]/80">
+                    {creditLots.slice(0, 3).map((lot) => (
+                      <div key={lot.id}>
+                        PKR {Number(lot.remaining_amount ?? lot.original_amount).toLocaleString()} expires on {formatKarachiDate(lot.expires_at)} (PKT)
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {expiredCredits.length > 0 && (
+                  <div className="mt-1 text-[11px] font-bold text-[#C7230F]/55">
+                    Recently expired: {expiredCredits.slice(0, 2).map((lot) => `PKR ${Number(lot.original_amount).toLocaleString()} (${formatKarachiDate(lot.expires_at)})`).join(' • ')}
+                  </div>
+                )}
               </div>
 
               <Link
@@ -242,7 +277,7 @@ export default function CouponsPage() {
                 </span>
                 <div className="font-black text-xs text-[#C7230F] mb-1">You Earn 20% Reward</div>
                 <p className="text-[11px] font-bold text-[#C7230F]/70 leading-normal">
-                  20% of their order total is credited directly to your Camo Reward Balance!
+                  20% of their original order subtotal is credited after payment verification (valid 90 days).
                 </p>
               </div>
             </div>

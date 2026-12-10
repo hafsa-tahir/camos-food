@@ -57,7 +57,7 @@ describe('Customer A vs Customer B (authenticated role, RLS + privileges)', () =
     await as('authenticated', A.id, async (c) => {
       for (const [table, col] of [
         ['customers', 'id'], ['orders', 'customer_id'], ['coupons', 'owner_id'], ['weekly_subscriptions', 'customer_id'],
-        ['credit_ledger', 'customer_id'], ['diet_profiles', 'customer_id'],
+        ['credit_ledger', 'customer_id'], ['credit_lots', 'customer_id'], ['diet_profiles', 'customer_id'],
       ]) {
         const r = await denied(c, `SELECT count(*)::int AS n FROM public.${table} WHERE ${col} = $1`, [B.id])
         assert.ok(r.ok, `${table}: ${r.message}`)
@@ -65,7 +65,7 @@ describe('Customer A vs Customer B (authenticated role, RLS + privileges)', () =
       }
       const items = await denied(c, 'SELECT count(*)::int AS n FROM public.order_items WHERE order_id=$1', [orderB])
       assert.equal(items.rows[0].n, 0)
-      for (const t of ['payment_proofs', 'payment_transactions', 'payment_refunds', 'coupon_redemptions', 'webhook_events', 'order_status_history', 'admin_users', 'admin_audit_logs', 'rate_limit_counters']) {
+      for (const t of ['payment_proofs', 'payment_transactions', 'payment_refunds', 'credit_allocations', 'coupon_redemptions', 'webhook_events', 'order_status_history', 'admin_users', 'admin_audit_logs', 'rate_limit_counters']) {
         const r = await denied(c, `SELECT 1 FROM public.${t} LIMIT 1`)
         assert.equal(r.ok, false, `${t} must not be readable by customers`)
         assert.equal(r.code, '42501')
@@ -147,6 +147,8 @@ describe('Customer A vs Customer B (authenticated role, RLS + privileges)', () =
         ["SELECT public.register_payment_proof($1,$2,'p','image/png',10,'x',3)", [orderB, A.id]],
         ["SELECT public.create_coupon_secure($1,'CAMO-HACK1',10,20,20)", [A.id]],
         ["SELECT public.claim_webhook_event('stripe','evt_1','test',300)", []],
+        ['SELECT public.reconcile_expired_credits($1,10)', [A.id]],
+        ['SELECT public.get_customer_credit_summary($1)', [A.id]],
         ["SELECT public.cancel_order_unpaid($1,NULL,'x','cancelled')", [orderB]],
         ['SELECT public.mark_proof_submitted($1,$2)', [orderB, B.id]],
         ["SELECT public.set_fulfilment_status($1,'delivered',$2)", [orderB, A.id]],

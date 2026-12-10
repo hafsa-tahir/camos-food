@@ -11,6 +11,7 @@ All database work is **additive**. Nothing here drops tables, deletes customers/
 | `006_catalog_seed.sql` | Generated from the in-repo catalog (`node scripts/generate-catalog-seed.mjs`). Gives every dish/plan a stable `legacy_slug`. **Never overwrites** existing rows' price/description/status (admin edits win); only inserts missing items. Run `scripts/catalog-preflight.sql` (read-only) first to review what would be inserted. |
 | `007_storage_payment_proofs.sql` | Creates the **private** `payment-proofs` bucket (no storage policies = no direct client access). Run read-only `scripts/storage-policy-preflight.sql` to verify no broad `storage.objects` policy exposes this bucket. |
 | `008_review_followups.sql` | Two-step refund lifecycle (`refund_pending` + `payment_refunds` + `request_refund` / `complete_refund`), atomic proof registration (`register_payment_proof`), atomic coupon creation (`create_coupon_secure`), and atomic webhook claiming (`claim_webhook_event`). |
+| `009_approved_reward_rules.sql` | Owner-approved reward rules: strictly prohibits self-redemption in PostgreSQL, introduces `credit_lots` & `credit_allocations` for individual 90-day expiration and FIFO spending, idempotent `reconcile_expired_credits()`, lot-aware cancellation/refund handling, and idempotent legacy opening-lot backfill. |
 
 > 006 must be applied **before** the new app version goes live: the menu API now reads only the database (no in-code fallback), and checkout prices only database products.
 

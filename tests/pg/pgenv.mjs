@@ -116,6 +116,7 @@ export async function applyHardening(pool, { catalog = true, storage = true } = 
   if (catalog) await pool.query(mig('006_catalog_seed.sql'))
   if (storage) await pool.query(mig('007_storage_payment_proofs.sql'))
   await pool.query(mig('008_review_followups.sql'))
+  await pool.query(mig('009_approved_reward_rules.sql'))
 }
 
 export async function createFullDatabase(cluster, suffix) {
@@ -126,7 +127,7 @@ export async function createFullDatabase(cluster, suffix) {
 }
 
 // ---------- fixtures ----------
-export const CONFIG = { friend_percent: 10, owner_self_percent: 20, owner_reward_percent: 20 }
+export const CONFIG = { friend_percent: 10, owner_reward_percent: 20 }
 
 export async function addCustomer(pool, name, { credit = 0 } = {}) {
   const id = randomUUID()
@@ -134,7 +135,8 @@ export async function addCustomer(pool, name, { credit = 0 } = {}) {
   await pool.query('INSERT INTO auth.users (id, email) VALUES ($1,$2)', [id, email])
   await pool.query('INSERT INTO public.customers (id, name, email, account_credit) VALUES ($1,$2,$3,$4)', [id, name, email, credit])
   if (credit > 0) {
-    await pool.query("INSERT INTO public.credit_ledger (customer_id, type, amount, reason, idempotency_key) VALUES ($1,'opening_balance',$2,'test opening',$3)", [id, credit, `opening:${id}`])
+    const { rows } = await pool.query("INSERT INTO public.credit_ledger (customer_id, type, amount, reason, idempotency_key) VALUES ($1,'opening_balance',$2,'test opening',$3) RETURNING id", [id, credit, `opening:${id}`])
+    await pool.query("INSERT INTO public.credit_lots (customer_id, ledger_id, original_amount, remaining_amount, issued_at, expires_at, source, status) VALUES ($1,$2,$3,$3,now(),now() + interval '90 days','opening_balance','active')", [id, rows[0].id, credit])
   }
   return { id, email, name }
 }

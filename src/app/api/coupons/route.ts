@@ -62,7 +62,7 @@ export async function POST() {
         p_owner: user.id,
         p_code: code,
         p_friend_discount_percent: REWARD_CONFIG.friendDiscountPercent,
-        p_owner_reward_amount: REWARD_CONFIG.ownerSelfDiscountPercent, // legacy column shown as "20%" in UI; rules live in rewards/config.ts
+        p_owner_reward_amount: REWARD_CONFIG.ownerRewardPercentOfSubtotal, // legacy column shown as "20%" in UI; rules live in rewards/config.ts
         p_max_active: MAX_ACTIVE_COUPONS,
       })
       if (!error && data) {

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
 import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
 import { calculateDailyCalories } from '@/lib/utils'
@@ -30,6 +30,14 @@ export async function GET() {
     const { data: userData, error: authError } = await supabase.auth.getUser()
     if (authError || !userData?.user) return apiError('Unauthorized', 401)
     const userId = userData.user.id
+
+    // Reconcile any overdue 90-day credits so the displayed balance never includes expired lots.
+    try {
+      const service = await createServiceClient()
+      await service.rpc('reconcile_expired_credits', { p_customer: userId })
+    } catch {
+      // best-effort; checkout enforces expiry authoritatively inside the DB transaction
+    }
 
     // User-scoped client: RLS guarantees these are the caller's own rows.
     const [{ data: customer }, { data: dietProfile }] = await Promise.all([

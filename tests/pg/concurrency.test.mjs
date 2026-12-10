@@ -409,6 +409,83 @@ describe('financial settlement concurrency', () => {
   })
 })
 
+describe('90-day credit expiration & restoration concurrency', () => {
+  async function lotsMatchBalance(customerId) {
+    await ledgerConsistent(customerId)
+    const { lot_sum } = await one("SELECT COALESCE(SUM(remaining_amount),0) AS lot_sum FROM public.credit_lots WHERE customer_id=$1 AND status='active'", [customerId])
+    const { account_credit } = await one('SELECT account_credit FROM public.customers WHERE id=$1', [customerId])
+    assert.equal(Number(lot_sum), Number(account_credit), 'active credit_lots sum must equal authoritative balance')
+  }
+
+  test('burst: 10 simultaneous reconcile_expired_credits calls expire an overdue lot exactly once', async () => {
+    const c = await addCustomer(pool, 'ExpRace1', { credit: 300 })
+    await pool.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 minute' WHERE customer_id=$1", [c.id])
+    const rs = await burst(Array.from({ length: 10 }, () => () => tryCall(pool, 'SELECT public.reconcile_expired_credits($1,100) AS r', [c.id])))
+    assert.ok(rs.every((r) => r.ok))
+    assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [c.id])).b), 0)
+    assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE customer_id=$1 AND type='expiration'", [c.id])).n, 1)
+    await lotsMatchBalance(c.id)
+    rec('credit expiration: 10 simultaneous reconcile calls on 1 expired lot', 10, '1 expiration ledger row, balance 0', '1 expiration row, balance 0', 'lots = ledger = balance = 0')
+  })
+
+  test('burst: simultaneous credit spending and expiration never spends expired credit', async () => {
+    const admin = await addAdmin(pool, 'ExpSpendAdmin')
+    const c = await addCustomer(pool, 'ExpSpendC', { credit: 200 }) // valid 90d lot
+    await pool.query("SELECT public.admin_adjust_credit($1, 300, 'soon-expired', $2, $3)", [c.id, admin.id, 'exp-sp-' + randomUUID()])
+    // Expire the 300 lot while keeping the 200 lot valid
+    await pool.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 minute' WHERE customer_id=$1 AND original_amount=300", [c.id])
+    const dish = await addProduct(pool, { name: 'ExpSpendDish', price: 1000 })
+    const tasks = [
+      ...Array.from({ length: 6 }, () => () => tryOrder(pool, c.id, { items: [{ key: dish, qty: 1 }], credit: 500 })),
+      ...Array.from({ length: 6 }, () => () => tryCall(pool, 'SELECT public.reconcile_expired_credits($1,100)', [c.id])),
+    ]
+    const rs = await burst(tasks)
+    const orderResults = rs.slice(0, 6)
+    assert.ok(orderResults.every((r) => r.ok))
+    const totalSpent = orderResults.reduce((s, r) => s + Number(r.result.credit_applied), 0)
+    assert.equal(totalSpent, 200, 'only the 200 non-expired lot may be spent; 300 expired lot must never be spent')
+    await lotsMatchBalance(c.id)
+    rec('simultaneous spending + expiration (6 orders + 6 reconciles)', 12, 'max 200 spent, 300 expired once, balance 0', `spent ${totalSpent}`, 'lots = ledger = balance = 0')
+  })
+
+  test('burst: concurrent refund and expiration processing on an expired reward lot never double-deducts', async () => {
+    const admin = await addAdmin(pool, 'RefExpAdmin')
+    const owner = await addCustomer(pool, 'RefExpOwner', { credit: 500 })
+    const buyer = await addCustomer(pool, 'RefExpBuyer')
+    const dish = await addProduct(pool, { name: 'RefExpDish', price: 1000 })
+    const code = 'CAMO-' + randomUUID().slice(0, 8).toUpperCase()
+    await addCoupon(pool, owner.id, code)
+    const o = await tryOrder(pool, buyer.id, { items: [{ key: dish, qty: 1 }], coupon: code })
+    assert.ok(o.ok)
+    await tryCall(pool, 'SELECT public.settle_order_payment($1,$2,NULL,NULL)', [o.result.order_id, admin.id])
+    await pool.query("UPDATE public.credit_lots SET expires_at = now() - interval '1 minute' WHERE order_id=$1 AND source='referral_reward'", [o.result.order_id])
+    await tryCall(pool, "SELECT public.request_refund($1,$2,'late refund race',NULL)", [o.result.order_id, admin.id])
+    const rs = await burst([
+      ...Array.from({ length: 4 }, () => () => tryCall(pool, "SELECT public.complete_refund($1,$2,'CASH-RACE-1',NULL,FALSE)", [o.result.order_id, admin.id])),
+      ...Array.from({ length: 4 }, () => () => tryCall(pool, 'SELECT public.reconcile_expired_credits($1,100)', [owner.id])),
+    ])
+    assert.ok(rs.every((r) => r.ok))
+    assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [owner.id])).b), 500, 'unrelated 500 untouched; expired 200 deducted once')
+    await lotsMatchBalance(owner.id)
+    rec('concurrent refund + expiration on expired reward lot (4+4)', 8, 'owner keeps unrelated 500; expired 200 deducted once', 'balance 500', 'lots = ledger = balance = 500')
+  })
+
+  test('burst: concurrent cancellations restore a credit reservation exactly once, preserving original expiry', async () => {
+    const c = await addCustomer(pool, 'CancelRaceC', { credit: 400 })
+    const origExp = (await one('SELECT expires_at FROM public.credit_lots WHERE customer_id=$1', [c.id])).expires_at
+    const dish = await addProduct(pool, { name: 'CancelRaceDish', price: 1000 })
+    const o = await tryOrder(pool, c.id, { items: [{ key: dish, qty: 1 }], credit: 400 })
+    assert.ok(o.ok)
+    const rs = await burst(Array.from({ length: 8 }, () => () => tryCall(pool, "SELECT public.cancel_order_unpaid($1,NULL,'cancel race','cancelled')", [o.result.order_id])))
+    assert.ok(rs.every((r) => r.ok))
+    assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [c.id])).b), 400)
+    const afterExp = (await one('SELECT expires_at FROM public.credit_lots WHERE customer_id=$1', [c.id])).expires_at
+    assert.equal(new Date(afterExp).getTime(), new Date(origExp).getTime(), 'original expires_at preserved')
+    await lotsMatchBalance(c.id)
+    rec('concurrent credit reservation restoration (8 cancels)', 8, '400 restored once, original expiry preserved', 'balance 400', 'lots = ledger = balance = 400')
+  })
+})
+
 describe('database rate limiting under concurrency', () => {
   test('burst: 60 concurrent hits against a limit of 10 -> exactly 10 allowed', async () => {
     const key = 'rl:' + randomUUID()

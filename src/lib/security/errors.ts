@@ -30,6 +30,7 @@ const DB_ERROR_MAP: Record<string, [number, string]> = {
   invalid_coupon: [404, 'This coupon code is not valid.'],
   coupon_inactive: [400, 'This coupon is no longer active.'],
   coupon_used: [409, 'This coupon has already been used.'],
+  self_redemption_not_allowed: [400, 'You cannot use your own referral coupon. Share it with a friend to earn rewards.'],
   invalid_credit: [400, 'Invalid reward credit amount.'],
   payment_reference_required: [400, 'Please enter your JazzCash transaction ID.'],
   invalid_payment_method: [400, 'Unsupported payment method.'],

@@ -23,7 +23,7 @@ Rules enforced **inside PostgreSQL functions** (not just in JavaScript):
 daily-schedule availability check → `create_order_secure()`:
 
 * exact product lookup by UUID or exact `legacy_slug` (no name/partial matching, no "first product" fallback; unknown → error),
-* server-side price, deal validation (scope, minimum, dates, caps), coupon reservation, credit spend,
+* server-side price, deal validation (scope, minimum, dates, caps), coupon reservation (**self-redemption strictly prohibited**, 10% friend discount, 20% owner reward of original subtotal after verified payment), non-expired FIFO credit spend (`credit_lots` + `credit_allocations`, 90-day expiry),
 * order + items + pending subscriptions + status history in **one transaction**,
 * **idempotent**: same `(customer, idempotency_key)` is serialised with `pg_advisory_xact_lock` and checked against `orders.request_hash` (UNIQUE index) — double-click, retry, refresh or lost response never creates a second order or spends credit twice, and reusing a key with materially different contents is rejected with HTTP 409 (`idempotency_conflict`).
 

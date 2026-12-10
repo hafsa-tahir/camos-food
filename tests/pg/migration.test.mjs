@@ -75,8 +75,11 @@ describe('legacy data survives migrations 004-007', () => {
     for (const [id, bal] of Object.entries(snap.balances)) {
       const s = Number((await one('SELECT COALESCE(SUM(amount),0) AS s FROM public.credit_ledger WHERE customer_id=$1', [id])).s)
       assert.equal(s, bal, 'opening balance entry must equal the preserved balance')
+      const lotSum = Number((await one("SELECT COALESCE(SUM(remaining_amount),0) AS s FROM public.credit_lots WHERE customer_id=$1 AND status='active'", [id])).s)
+      assert.equal(lotSum, bal, 'opening 90-day credit lot must equal the preserved balance')
     }
     assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE type='opening_balance'")).n, 2, 'zero balances get no invented entry')
+    assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_lots WHERE source='opening_balance'")).n, 2, 're-running migration never duplicates opening lots')
   })
 
   test('orders keep ids, owners and amounts; paid/confirmed history is flagged for review, never auto-trusted', async () => {

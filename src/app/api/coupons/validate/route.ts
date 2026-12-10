@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
 import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
-import { REWARD_CONFIG } from '@/lib/rewards/config'
+import { REWARD_CONFIG, SELF_REDEMPTION_MESSAGE } from '@/lib/rewards/config'
 import { priceCart } from '@/lib/catalog'
 
 const schema = z
@@ -58,11 +58,14 @@ export async function POST(request: NextRequest) {
       .eq('status', 'reserved')
     if ((coupon.times_used || 0) + (reserved || 0) >= (coupon.max_uses || 1)) return apiError(NOT_AVAILABLE, 400)
 
+    if (coupon.owner_id === userId) {
+      return apiError(SELF_REDEMPTION_MESSAGE, 400)
+    }
+
     const subtotal = await priceCart(service, parsed.data.items.map((i) => ({ key: canonicalKey(i.food_item_id), qty: i.quantity })))
     if (subtotal === null) return apiError('An item in your cart is no longer available. Please refresh your cart.', 400)
 
-    const isOwner = coupon.owner_id === userId
-    const percent = isOwner ? REWARD_CONFIG.ownerSelfDiscountPercent : REWARD_CONFIG.friendDiscountPercent
+    const percent = REWARD_CONFIG.friendDiscountPercent
     const discountAmount = Math.round(subtotal * percent) / 100
 
     return jsonNoStore({
@@ -70,12 +73,9 @@ export async function POST(request: NextRequest) {
         code: coupon.code,
         discount_percent: percent,
         discount_amount: discountAmount,
-        is_owner_reward: isOwner,
         estimate: true,
       },
-      message: isOwner
-        ? `Your ${percent}% reward applies! You save PKR ${discountAmount}.`
-        : `Referral code ${coupon.code} applied! You save ${percent}% (PKR ${discountAmount}).`,
+      message: `Referral code ${coupon.code} applied! You save ${percent}% (PKR ${discountAmount}).`,
     })
   } catch (err) {
     return handleUnexpected(err, 'coupons:validate')

@@ -968,7 +968,7 @@ export default function HomepageClient() {
                 style={{ color: '#FFFFEF' }}
                 className="text-xs sm:text-sm md:text-base leading-relaxed mb-6 font-normal max-w-lg opacity-90"
               >
-                Share your unique code with a friend. Your friend can use it to get <strong style={{ color: '#FFFFEF' }} className="font-extrabold">10% OFF</strong> their food order (earning you <strong style={{ color: '#FFFFEF' }} className="font-extrabold">20% OFF</strong>), or use it when signing up (giving both of you <strong style={{ color: '#FFFFEF' }} className="font-extrabold">10% OFF</strong>)!
+                Share your referral code with a friend. They get <strong style={{ color: '#FFFFEF' }} className="font-extrabold">10% OFF</strong> their order, and you earn <strong style={{ color: '#FFFFEF' }} className="font-extrabold">20%</strong> of their original order subtotal in reward credits (valid for 90 days) after their payment is verified. You cannot redeem your own code.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-8 w-full text-left">

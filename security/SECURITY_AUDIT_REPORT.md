@@ -62,7 +62,7 @@ These are **additional** findings in the hardening work itself or things it had 
 | N-08 | Low | Saved body metrics (weight/height/age) stayed in ``localStorage`` after sign-out on a shared device. | Removed on sign-out. | code review |
 | N-09 | Low | Two admin GET/POST handlers ignored database errors (a failed query looked like "order not found" / "no proof uploaded"). | Errors are checked and mapped (503/500), never presented as empty results. | STATIC (no sloppy ``{ data }``-only reads in the payment route) |
 | N-10 | Info | The first ESLint pass counted 75 errors: 37 unescaped JSX entities, 25 explicit ``any``, 12 setState-in-effect, 1 ``<a>`` for an internal page. All fixed (0 errors); 64 warnings remain (unused variables, ``<img>``). | see ``SECURITY_TEST_REPORT.md`` | ESLint |
-| N-11 | Low (open) | A signed-in **non-admin** who repeatedly requests ``/admin`` writes one ``admin.access_denied`` audit row per request (log growth, not a bypass). | Not changed (needs a policy decision: rate-limit vs. sample). The ``admin_audit_logs`` table is append-only, so monitor its size. | - |
+| N-11 | Low | A signed-in **non-admin** who repeatedly requests `/admin` wrote one `admin.access_denied` audit row per request. | Throttled to 3 audit rows per 5-minute window per user via `RATE_RULES.adminDeniedAudit` while still returning 403 on every request. | HTTP: `repeated unauthorized /admin API hits ... are throttled` |
 | N-12 | Info | Browser smoke test: a fetch whose 401 body is never read keeps Chrome's network "busy" on ``/coupons`` (harmless; page works). | Test waits for ``load`` + settle instead of ``networkidle``. | BROWSER |
 
 **Counts after the second pass:** Critical 10 · High 9 · Medium 15 · Low 7 · Info 2 (43 entries; the 31 original findings are all Fixed or "owner action"; N-11 is the only open item).
@@ -74,6 +74,6 @@ Visual design, branding, food/plan prices (seed preserves existing DB prices), s
 2. True concurrency **is** now tested (independent PostgreSQL connections), but on a local PostgreSQL 17, not on your Supabase instance (version/extensions may differ slightly).
 3. CSP is still **report-only**. It produces no violations in the tested pages, but Stripe checkout, Supabase realtime/storage image hosts and any third-party widgets were not exercised, and ``script-src`` still needs ``'unsafe-inline'`` (Next.js inline bootstrap); a nonce-based policy is a future hardening step.
 4. Admin dashboard orders table shows the first 50 orders (API is paginated; no pager UI was added to avoid layout changes).
-5. Reward business rules marked "owner decision" are documented defaults, not confirmed.
+5. The 9 core reward business rules are now **approved and implemented** (`009_approved_reward_rules.sql`, see `COUPON_AND_REWARD_RULES.md`); only the two legacy/expiration edge-case policies remain for owner confirmation before production migration.
 6. No visual regression comparison against the pre-hardening site could be run (the old version needs its own backend); UI-affecting changes are limited to the items listed in ``SECURITY_TEST_REPORT.md`` -> "UI changes".
 7. N-11 (audit-row growth from repeated forbidden ``/admin`` hits) is open.
