@@ -1,53 +1,60 @@
+import 'server-only'
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createSupabaseJsClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
-const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+/**
+ * Server-only Supabase access.
+ *
+ * - `createClient()`        : user-scoped (anon key + the caller's session cookies). Respects RLS.
+ * - `createServiceClient()` : service role. BYPASSES RLS. Only call this AFTER the caller has been
+ *                             authenticated and the specific operation has been authorised.
+ *
+ * There are no placeholder credentials: if configuration is missing the request fails
+ * with a ConfigurationError (mapped to HTTP 503) instead of silently talking to a fake endpoint.
+ */
 
-const PLACEHOLDER_URL = 'https://placeholder.supabase.co'
-const PLACEHOLDER_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.placeholder'
-
-function isConfigured(url: string, key: string) {
-  return url.startsWith('http') && key.length > 20
+export class ConfigurationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ConfigurationError'
+  }
 }
 
-/**
- * Client for user-scoped requests (respects RLS & user session cookies)
- */
-export async function createClient() {
-  const cookieStore = await cookies()
-  const url = isConfigured(SUPABASE_URL, SUPABASE_ANON_KEY) ? SUPABASE_URL : PLACEHOLDER_URL
-  const key = isConfigured(SUPABASE_URL, SUPABASE_ANON_KEY) ? SUPABASE_ANON_KEY : PLACEHOLDER_KEY
+function requireConfig(name: string): string {
+  const value = process.env[name]
+  if (!value || value.length < 10) {
+    throw new ConfigurationError(`Missing required environment variable: ${name}`)
+  }
+  return value
+}
 
-  return createServerClient(url, key, {
+export async function createClient() {
+  const url = requireConfig('NEXT_PUBLIC_SUPABASE_URL')
+  const anonKey = requireConfig('NEXT_PUBLIC_SUPABASE_ANON_KEY')
+  const cookieStore = await cookies()
+
+  return createServerClient(url, anonKey, {
     cookies: {
-      getAll() { return cookieStore.getAll() },
+      getAll() {
+        return cookieStore.getAll()
+      },
       setAll(cookiesToSet) {
         try {
-          cookiesToSet.forEach(({ name, value, options }) =>
-            cookieStore.set(name, value, options)
-          )
+          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options))
         } catch {
-          // Called from Server Component — OK
+          // Called from a Server Component: cookies are read-only there. Safe to ignore.
         }
       },
     },
   })
 }
 
-/**
- * Service Role Client for administrative & cross-user database operations (100% bypasses RLS)
- */
 export async function createServiceClient() {
-  const url = isConfigured(SUPABASE_URL, SERVICE_ROLE_KEY) ? SUPABASE_URL : PLACEHOLDER_URL
-  const key = isConfigured(SUPABASE_URL, SERVICE_ROLE_KEY) ? SERVICE_ROLE_KEY : PLACEHOLDER_KEY
+  const url = requireConfig('NEXT_PUBLIC_SUPABASE_URL')
+  const serviceKey = requireConfig('SUPABASE_SERVICE_ROLE_KEY')
 
-  return createSupabaseJsClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
+  return createSupabaseJsClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
   })
 }

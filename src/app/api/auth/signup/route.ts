@@ -1,196 +1,127 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { calculateDailyCalories } from '@/lib/utils'
+import { NextRequest } from 'next/server'
 import { z } from 'zod'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
+import { enforceRateLimit, RATE_RULES, clientIp } from '@/lib/security/rateLimit'
+import { hashKey, normalizeEmail, trustedAppUrl } from '@/lib/security/auth-helpers'
+import { calculateDailyCalories } from '@/lib/utils'
 
-const signupSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
-  email: z.string().email('Invalid email address'),
-  password: z.string().min(4, 'Password must be at least 4 characters'),
-  referral_code: z.string().optional(),
-  weight_kg: z.number().optional(),
-  height_cm: z.number().optional(),
-  age: z.number().optional(),
-  gender: z.enum(['male', 'female']).optional(),
-  activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).optional(),
-  goal: z.enum(['lose_weight', 'maintain', 'gain_weight']).optional(),
-  restrictions: z.array(z.string()).optional(),
-})
+// NOTE: no balance / role / admin fields are accepted. .strict() rejects unknown keys.
+const signupSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Name is required').max(100),
+    email: z.string().trim().email('Invalid email address').max(254),
+    // Passphrases are welcome: length matters, composition rules do not.
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128, 'Password is too long'),
+    referral_code: z.string().trim().max(20).optional(),
+    weight_kg: z.number().min(20).max(400).optional(),
+    height_cm: z.number().min(80).max(260).optional(),
+    age: z.number().int().min(10).max(100).optional(),
+    gender: z.enum(['male', 'female']).optional(),
+    activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).optional(),
+    goal: z.enum(['lose_weight', 'maintain', 'gain_weight']).optional(),
+    restrictions: z.array(z.string().trim().max(50)).max(20).optional(),
+  })
+  .strict()
 
-const ADMIN_EMAILS = [
-  process.env.ADMIN_EMAIL?.toLowerCase(),
-  'camosfoodapp@gmail.com',
-  'camosfoodapp@gamil.com',
-  'admin@camosfoods.com',
-].filter(Boolean) as string[]
-const ADMIN_PASSWORD = process.env.ADMIN_SECRET_KEY
+const GENERIC_OK = {
+  message:
+    'If this email can be registered, we have sent a confirmation link. Please check your inbox, then sign in. If you already have an account, sign in or reset your password.',
+}
 
+/**
+ * Customer signup using the supported Supabase flow (e-mail ownership must be verified).
+ * Never: auto-confirms e-mails, overwrites an existing user's password, grants roles or credit.
+ *
+ * The referral code is intentionally NOT consumed or rewarded here. Referral discounts are applied
+ * (and referral rewards issued) at checkout, atomically, after payment is verified.
+ */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const parsed = signupSchema.parse(body)
-    const normalizedEmail = parsed.email.trim().toLowerCase()
-    const isAdminAccount =
-      ADMIN_EMAILS.includes(normalizedEmail) && Boolean(ADMIN_PASSWORD && parsed.password === ADMIN_PASSWORD)
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return apiError('Invalid request.', 400)
+    }
+    const parsed = signupSchema.safeParse(body)
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid signup details.', 400)
+    const input = parsed.data
+
+    const email = normalizeEmail(input.email)
+    const ip = clientIp(request)
+
+    const limited = await enforceRateLimit(RATE_RULES.signup, ip)
+    if (!limited.ok) return limited.response!
+    const perEmail = await enforceRateLimit({ ...RATE_RULES.signup, name: 'signup-email', limit: 3 }, hashKey(email))
+    if (!perEmail.ok) return perEmail.response!
 
     const supabase = await createClient()
-    const serviceClient = await createServiceClient()
-
-    // 1. Check if customer profile exists
-    const { data: existingCustomer } = await serviceClient
-      .from('customers')
-      .select('id, email')
-      .eq('email', normalizedEmail)
-      .maybeSingle()
-
-    if (existingCustomer && !isAdminAccount) {
-      return NextResponse.json(
-        { error: 'An account with this email address already exists. Please sign in instead.' },
-        { status: 400 }
-      )
-    }
-
-    // 2. Create or Update user in Supabase Auth via Service Role (auto-confirmed)
-    let userId: string | null = existingCustomer?.id || null
-    let session: any = null
-
-    const { data: adminUser, error: createError } = await serviceClient.auth.admin.createUser({
-      email: normalizedEmail,
-      password: parsed.password,
-      email_confirm: true,
-      user_metadata: { name: parsed.name.trim() },
-    })
-
-    if (adminUser?.user) {
-      userId = adminUser.user.id
-    } else if (createError) {
-      // User might already exist in auth, try updating password & confirm email
-      const { data: usersList } = await serviceClient.auth.admin.listUsers()
-      const match = usersList?.users?.find((u) => u.email?.toLowerCase() === normalizedEmail)
-
-      if (match) {
-        userId = match.id
-        await serviceClient.auth.admin.updateUserById(match.id, {
-          email_confirm: true,
-          password: parsed.password,
-          user_metadata: { name: parsed.name.trim() },
-        })
-      } else {
-        // Fallback to standard signUp
-        const { data: authData } = await supabase.auth.signUp({
-          email: normalizedEmail,
-          password: parsed.password,
-          options: { data: { name: parsed.name.trim() } },
-        })
-        if (authData?.user) {
-          userId = authData.user.id
-          session = authData.session
-        }
-      }
-    }
-
-    // 3. Log in automatically to acquire active session
-    const { data: signInData } = await supabase.auth.signInWithPassword({
-      email: normalizedEmail,
-      password: parsed.password,
-    })
-
-    if (signInData?.session) {
-      session = signInData.session
-    }
-
-    if (!userId && signInData?.user) {
-      userId = signInData.user.id
-    }
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Failed to create user account. Please try again.' }, { status: 500 })
-    }
-
-    // 4. Upsert customer profile
-    await serviceClient
-      .from('customers')
-      .upsert({
-        id: userId,
-        name: parsed.name.trim(),
-        email: normalizedEmail,
-      })
-
-    // 5. Referral Code Handling
-    let referralApplied = false
-    if (parsed.referral_code && parsed.referral_code.trim()) {
-      const codeUpper = parsed.referral_code.trim().toUpperCase()
-      const { data: coupon } = await serviceClient
-        .from('coupons')
-        .select('*')
-        .eq('code', codeUpper)
-        .eq('is_active', true)
-        .maybeSingle()
-
-      if (coupon && coupon.owner_id !== userId && (coupon.times_used || 0) < 1) {
-        referralApplied = true
-        await serviceClient
-          .from('coupons')
-          .update({ times_used: 1, is_active: false })
-          .eq('id', coupon.id)
-
-        // Credit the code creator with PKR 200 reward points upon friend referral signup
-        const { data: ownerCust } = await serviceClient
-          .from('customers')
-          .select('id, account_credit')
-          .eq('id', coupon.owner_id)
-          .maybeSingle()
-
-        if (ownerCust) {
-          const currentCredit = Number(ownerCust.account_credit || 0)
-          await serviceClient
-            .from('customers')
-            .update({ account_credit: currentCredit + 200 })
-            .eq('id', ownerCust.id)
-        }
-      }
-    }
-
-    // 6. Create diet profile if provided
-    if (parsed.weight_kg && parsed.height_cm && parsed.age && parsed.gender && parsed.activity_level && parsed.goal) {
-      const calorie_target = calculateDailyCalories({
-        weight_kg: parsed.weight_kg,
-        height_cm: parsed.height_cm,
-        age: parsed.age,
-        gender: parsed.gender,
-        activity_level: parsed.activity_level,
-        goal: parsed.goal,
-      })
-
-      await serviceClient.from('diet_profiles').upsert({
-        customer_id: userId,
-        weight_kg: parsed.weight_kg,
-        height_cm: parsed.height_cm,
-        age: parsed.age,
-        gender: parsed.gender,
-        activity_level: parsed.activity_level,
-        goal: parsed.goal,
-        calorie_target,
-        restrictions: parsed.restrictions || [],
-      })
-    }
-
-    return NextResponse.json({
-      data: {
-        user: { id: userId, email: normalizedEmail, user_metadata: { name: parsed.name.trim() } },
-        session,
-        referral_applied: referralApplied,
-        redirectUrl: isAdminAccount ? '/admin' : '/orders',
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: { name: input.name },
+        emailRedirectTo: `${trustedAppUrl()}/auth/callback?next=/orders`,
       },
-      message: referralApplied
-        ? 'Account created! Referral code applied: 10% OFF!'
-        : 'Account created successfully!',
     })
-  } catch (error: any) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
+
+    if (error) {
+      // Policy / validation errors (weak password etc.) are safe to relay; everything else is generic.
+      if (error.code === 'weak_password' || error.status === 422) {
+        return apiError('That password is not accepted. Please choose a longer, less common password.', 400)
+      }
+      console.error('[signup] supabase error:', error.code)
+      return apiError('We could not create your account right now. Please try again later.', 500)
     }
-    console.error('Unhandled signup API error:', error)
-    return NextResponse.json({ error: error?.message || 'Account creation failed' }, { status: 500 })
+
+    const user = data?.user
+    // Existing confirmed account: Supabase returns an obfuscated user with NO identities.
+    // Do not write anything and do not reveal that the account exists.
+    if (!user || !user.identities || user.identities.length === 0) {
+      return jsonNoStore({ data: { requires_verification: true }, ...GENERIC_OK })
+    }
+
+    const service = await createServiceClient()
+    // Idempotent; account_credit is never supplied (DB default 0).
+    const { error: profileError } = await service
+      .from('customers')
+      .upsert({ id: user.id, email, name: input.name }, { onConflict: 'id', ignoreDuplicates: true })
+    if (profileError) {
+      console.error('[signup] profile creation failed:', profileError.code)
+      // The auth user exists; the profile is created idempotently on first login. Do not leak details.
+    }
+
+    if (
+      input.weight_kg && input.height_cm && input.age && input.gender && input.activity_level && input.goal
+    ) {
+      const calorie_target = calculateDailyCalories({
+        weight_kg: input.weight_kg,
+        height_cm: input.height_cm,
+        age: input.age,
+        gender: input.gender,
+        activity_level: input.activity_level,
+        goal: input.goal,
+      })
+      const { error: dietError } = await service.from('diet_profiles').upsert(
+        {
+          customer_id: user.id,
+          weight_kg: input.weight_kg,
+          height_cm: input.height_cm,
+          age: input.age,
+          gender: input.gender,
+          activity_level: input.activity_level,
+          goal: input.goal,
+          calorie_target,
+          restrictions: input.restrictions || [],
+        },
+        { onConflict: 'customer_id' }
+      )
+      if (dietError) console.error('[signup] diet profile failed:', dietError.code)
+    }
+
+    return jsonNoStore({ data: { requires_verification: true }, ...GENERIC_OK })
+  } catch (err) {
+    return handleUnexpected(err, 'signup')
   }
 }

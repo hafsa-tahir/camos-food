@@ -26,15 +26,21 @@ export default function LoginPage() {
 
       if (!res.ok) {
         toast.error(data.error || 'Invalid login credentials. Please check your email and password.')
-      } else {
-        if (data.data?.redirectUrl === '/admin' || data.data?.isAdmin) {
-          toast.success('Welcome Admin! Access granted.')
-          window.location.href = '/admin'
-        } else {
-          toast.success('Welcome back! Signed in successfully.')
-          router.push('/orders')
-          router.refresh()
+        if (data.code === 'email_not_confirmed') {
+          fetch('/api/auth/resend', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email.trim() }),
+          }).catch(() => {})
         }
+      } else {
+        toast.success('Welcome back! Signed in successfully.')
+        // Same-site, allow-listed destinations only (server also treats /admin as protected).
+        const next = new URLSearchParams(window.location.search).get('next')
+        const allowed = ['/orders', '/admin', '/coupons', '/cart/checkout', '/menu']
+        const dest = next && allowed.includes(next.split('?')[0]) && next.startsWith('/') && !next.startsWith('//') ? next : '/orders'
+        router.push(dest)
+        router.refresh()
       }
     } catch (err: any) {
       toast.error(err?.message || 'Login failed. Please check your credentials.')
@@ -108,6 +114,12 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+
+          <div className="text-center mt-4 text-xs font-bold text-[#C7230F]/70">
+            <Link href="/forgot-password" className="text-[#C7230F] font-black no-underline hover:underline">
+              Forgot password?
+            </Link>
+          </div>
 
           <div className="text-center mt-6 text-xs font-bold text-[#C7230F]/70">
             Don't have an account?{' '}

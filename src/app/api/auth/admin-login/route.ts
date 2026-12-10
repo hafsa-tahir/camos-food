@@ -1,28 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { cookies } from 'next/headers'
+import { NextResponse } from 'next/server'
 
-export async function POST(request: NextRequest) {
-  try {
-    const { key, secretKey, passkey, password } = await request.json()
-    const providedKey = (key || secretKey || passkey || password || '').trim()
-
-    const expectedKey = process.env.ADMIN_SECRET_KEY
-
-    if (expectedKey && providedKey && providedKey === expectedKey) {
-      const cookieStore = await cookies()
-      cookieStore.set('admin_key', expectedKey, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        maxAge: 60 * 60 * 12, // 12 hours session
-        path: '/',
-      })
-
-      return NextResponse.json({ message: 'Admin authenticated successfully' })
-    }
-
-    return NextResponse.json({ error: 'Invalid admin secret password' }, { status: 401 })
-  } catch (e) {
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
-  }
+/**
+ * RETIRED. The shared-secret administrator login (ADMIN_SECRET_KEY -> admin_key cookie) was removed.
+ * Administrators now sign in with their personal account + TOTP MFA, and are authorised from
+ * the `admin_users` table. See security/ADMIN_SECURITY_SETUP.md.
+ */
+export async function POST() {
+  return NextResponse.json(
+    { error: 'This sign-in method has been retired. Sign in with your administrator account.' },
+    { status: 410, headers: { 'Cache-Control': 'no-store' } }
+  )
 }

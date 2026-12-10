@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server'
-import { cookies } from 'next/headers'
+import { createClient } from '@/lib/supabase/server'
+import { handleUnexpected } from '@/lib/security/errors'
 
+/** Ends the Supabase session (global scope revokes refresh tokens on every device). */
 export async function POST() {
   try {
-    const cookieStore = await cookies()
-    cookieStore.delete('admin_key')
-    return NextResponse.json({ message: 'Logged out successfully' })
-  } catch (e) {
-    return NextResponse.json({ error: 'Failed to logout' }, { status: 500 })
+    const supabase = await createClient()
+    await supabase.auth.signOut({ scope: 'global' })
+    const response = NextResponse.json({ message: 'Signed out' }, { headers: { 'Cache-Control': 'no-store' } })
+    // Clear any leftover legacy cookie from the retired shared-secret mechanism.
+    response.cookies.set('admin_key', '', { maxAge: 0, path: '/' })
+    return response
+  } catch (err) {
+    return handleUnexpected(err, 'admin-logout')
   }
 }

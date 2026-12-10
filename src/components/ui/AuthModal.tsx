@@ -35,13 +35,6 @@ export default function AuthModal({ open, onClose, onSuccess, defaultTab = 'logi
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Login failed')
 
-        if (data.data?.redirectUrl === '/admin' || data.data?.isAdmin) {
-          toast.success('Welcome Admin! Access granted.')
-          onClose()
-          window.location.href = '/admin'
-          return
-        }
-
         toast.success('Signed in successfully!')
         if (onSuccess) onSuccess()
         onClose()
@@ -49,14 +42,14 @@ export default function AuthModal({ open, onClose, onSuccess, defaultTab = 'logi
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, email, password, referral_code: referralCode }),
+          body: JSON.stringify({ name, email, password, referral_code: referralCode || undefined }),
         })
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Signup failed')
 
-        toast.success('Account created successfully!')
-        if (onSuccess) onSuccess()
-        onClose()
+        // Email ownership must be verified before the account can be used.
+        toast.success(data.message || 'Check your email to confirm your account, then sign in.')
+        setTab('login')
       }
     } catch (err: any) {
       toast.error(err.message || 'Authentication error')

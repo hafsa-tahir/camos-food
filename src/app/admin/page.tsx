@@ -415,34 +415,17 @@ export default function AdminDashboardPage() {
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoggingIn(true)
-    try {
-      const res = await fetch('/api/auth/admin-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: adminPassword }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Login failed')
-
-      toast.success('Admin Secret Key verified! Unlocking Dashboard...')
-      setIsAdmin(true)
-      setAdminPassword('')
-      loadOrders()
-    } catch (err: any) {
-      toast.error(err.message || 'Invalid admin secret password')
-    } finally {
-      setLoggingIn(false)
-    }
+    // The shared-secret login was retired. Sign in with the personal administrator account.
+    window.location.href = '/login?next=/admin'
   }
 
   const handleAdminLogout = async () => {
     try {
       await fetch('/api/auth/admin-logout', { method: 'POST' })
-      toast.success('Admin Dashboard session locked')
-      setIsAdmin(false)
+      toast.success('Signed out')
+      window.location.href = '/'
     } catch {
-      toast.error('Error locking admin session')
+      toast.error('Error signing out')
     }
   }
 
@@ -880,25 +863,9 @@ export default function AdminDashboardPage() {
             <Lock size={32} style={{ color: '#FFFFFF' }} />
           </div>
           <h1 style={{ color: '#C7230F' }} className="font-serif font-black text-2xl mb-2">Restricted Admin Access</h1>
-          <p style={{ color: '#C7230F' }} className="text-xs font-bold opacity-80 mb-6">Enter the Admin Secret Password from .env.local to access live orders & management</p>
+          <p style={{ color: '#C7230F' }} className="text-xs font-bold opacity-80 mb-6">Your session has ended or this account is not authorised. Sign in with your administrator account.</p>
 
           <form onSubmit={handleAdminLogin} className="flex flex-col gap-4 text-left">
-            <div>
-              <label style={{ color: '#C7230F' }} className="block text-xs font-black uppercase tracking-wider mb-1">
-                Admin Secret Password / Key
-              </label>
-              <input
-                type="password"
-                required
-                autoFocus
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                placeholder="••••••••••••••••"
-                style={{ backgroundColor: '#FAFAFA', color: '#C7230F', borderColor: 'rgba(199,35,15,0.3)' }}
-                className="w-full p-4 rounded-xl border-2 font-mono font-black text-sm outline-none focus:border-[#C7230F]"
-              />
-            </div>
-
             <button
               type="submit"
               disabled={loggingIn}
@@ -906,7 +873,7 @@ export default function AdminDashboardPage() {
               className="mt-2 w-full py-4 rounded-full font-black text-sm uppercase tracking-wider shadow-lg hover:bg-[#A31C0C] cursor-pointer border-none transition-all flex items-center justify-center gap-2"
             >
               <ShieldCheck size={18} />
-              <span>{loggingIn ? 'Authenticating...' : 'Unlock Admin Dashboard'}</span>
+              <span>Sign In</span>
             </button>
           </form>
         </div>

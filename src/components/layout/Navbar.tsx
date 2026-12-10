@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { ShoppingBag, User, Heart, UtensilsCrossed, Menu, X, Sparkles, Tag, ShoppingCart, Award, ShieldAlert } from 'lucide-react'
+import { ShoppingBag, User, Heart, UtensilsCrossed, Menu, X, Sparkles, Tag, ShoppingCart, Award } from 'lucide-react'
 import { useCartStore } from '@/store/cartStore'
 import { useFavoritesStore } from '@/store/favoritesStore'
 import { useState, useEffect } from 'react'
@@ -22,7 +22,6 @@ export default function Navbar() {
   const [cartOpen, setCartOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
-  const [isAdminUser, setIsAdminUser] = useState(false)
 
   useEffect(() => {
     setMobileMenuOpen(false)
@@ -30,20 +29,11 @@ export default function Navbar() {
 
   useEffect(() => {
     setMounted(true)
-    fetch('/api/profile')
-      .then((r) => r.json())
-      .then((res) => {
-        const email = res.data?.customer?.email?.toLowerCase() || ''
-        if (email.includes('camosfoodapp') || email === 'admin@camosfoods.com') {
-          setIsAdminUser(true)
-        }
-      })
-      .catch(() => {})
   }, [])
 
-  const navItems = isAdminUser
-    ? [...BASE_NAV, { href: '/admin', label: 'Admin Dashboard', icon: ShieldAlert }]
-    : BASE_NAV
+  // No administrator navigation here. Administrators reach /admin directly; access is
+  // enforced server-side, never by hiding a link.
+  const navItems = BASE_NAV
 
   return (
     <>

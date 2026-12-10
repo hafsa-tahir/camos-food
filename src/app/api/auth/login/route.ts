@@ -1,154 +1,91 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { cookies } from 'next/headers'
+import { NextRequest } from 'next/server'
 import { z } from 'zod'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
+import { enforceRateLimit, RATE_RULES, clientIp } from '@/lib/security/rateLimit'
+import { hashKey, normalizeEmail } from '@/lib/security/auth-helpers'
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-})
+const loginSchema = z
+  .object({
+    email: z.string().trim().email().max(254),
+    password: z.string().min(1).max(200),
+  })
+  .strict()
 
-const ADMIN_EMAILS = [
-  process.env.ADMIN_EMAIL?.toLowerCase(),
-  'camosfoodapp@gmail.com',
-  'camosfoodapp@gamil.com',
-  'admin@camosfoods.com',
-].filter(Boolean) as string[]
-const ADMIN_PASSWORD = process.env.ADMIN_SECRET_KEY
+const GENERIC_FAILURE = 'Invalid email or password.'
 
+/**
+ * Customer login.
+ *
+ * This endpoint ONLY authenticates through Supabase Auth. It never:
+ *  - resets or changes a password,
+ *  - confirms an e-mail address,
+ *  - creates accounts,
+ *  - grants administrator privileges (admin access is decided server-side from `admin_users`).
+ */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const { email, password } = loginSchema.parse(body)
-    const normalizedEmail = email.trim().toLowerCase()
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return apiError('Invalid request.', 400)
+    }
+    const parsed = loginSchema.safeParse(body)
+    if (!parsed.success) return apiError('Please enter a valid email and password.', 400)
+
+    const email = normalizeEmail(parsed.data.email)
+    const ip = clientIp(request)
+
+    const perAccount = await enforceRateLimit(RATE_RULES.login, `acct:${hashKey(email)}:${ip}`)
+    if (!perAccount.ok) return perAccount.response!
+    const perIp = await enforceRateLimit({ ...RATE_RULES.login, name: 'login-ip', limit: 30 }, ip)
+    if (!perIp.ok) return perIp.response!
 
     const supabase = await createClient()
-    const serviceClient = await createServiceClient()
-    const cookieStore = await cookies()
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password: parsed.data.password })
 
-    const isAdminCredential =
-      ADMIN_EMAILS.includes(normalizedEmail) && Boolean(ADMIN_PASSWORD && password === ADMIN_PASSWORD)
-
-    // 1. Attempt standard login
-    let { data: authData, error } = await supabase.auth.signInWithPassword({
-      email: normalizedEmail,
-      password,
-    })
-
-    // 2. Fallback for Admin or email unconfirmed / missing user
-    if (error || !authData?.user) {
-      if (isAdminCredential) {
-        // Ensure Admin user exists and is confirmed
-        const { data: createdAdmin } = await serviceClient.auth.admin.createUser({
-          email: normalizedEmail,
-          password: password,
-          email_confirm: true,
-          user_metadata: { name: 'Camo Foods Admin' },
+    if (error || !data?.user) {
+      // Supabase only reports an unconfirmed e-mail AFTER the password was verified,
+      // so this does not allow probing which addresses exist.
+      if (error?.code === 'email_not_confirmed') {
+        return apiError('Please confirm your email address before signing in. Check your inbox or request a new link.', 403, {
+          code: 'email_not_confirmed',
         })
-
-        const userId = createdAdmin?.user?.id
-        if (userId) {
-          await serviceClient.auth.admin.updateUserById(userId, {
-            email_confirm: true,
-            password: password,
-          })
-        }
-
-        // Retry sign in
-        const retry = await supabase.auth.signInWithPassword({
-          email: normalizedEmail,
-          password,
-        })
-
-        if (retry.data?.user) {
-          authData = retry.data
-          error = null
-        }
-      } else {
-        // Try to auto-confirm user if email not confirmed
-        const { data: customer } = await serviceClient
-          .from('customers')
-          .select('id')
-          .eq('email', normalizedEmail)
-          .maybeSingle()
-
-        if (customer?.id) {
-          await serviceClient.auth.admin.updateUserById(customer.id, {
-            email_confirm: true,
-            password,
-          })
-
-          const retry = await supabase.auth.signInWithPassword({
-            email: normalizedEmail,
-            password,
-          })
-
-          if (retry.data?.user) {
-            authData = retry.data
-            error = null
-          }
-        }
       }
+      return apiError(GENERIC_FAILURE, 401)
     }
 
-    if (error || !authData?.user) {
-      return NextResponse.json(
-        { error: error?.message || 'Invalid email or password. Please try again.' },
-        { status: 401 }
-      )
-    }
+    const user = data.user
 
-    // 3. Ensure customer profile exists & set admin role if applicable
-    const userId = authData.user.id
-    let { data: customer } = await serviceClient
-      .from('customers')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle()
-
-    const shouldBeAdmin =
-      isAdminCredential || ADMIN_EMAILS.includes(normalizedEmail)
-
-    if (!customer) {
-      const { data: created } = await serviceClient
-        .from('customers')
-        .upsert({
-          id: userId,
-          name: authData.user.user_metadata?.name || (shouldBeAdmin ? 'Camo Foods Admin' : normalizedEmail.split('@')[0]),
-          email: normalizedEmail,
-        })
-        .select()
-        .single()
-
-      customer = created
-    }
-
-    // 4. Set HTTP-only session cookies
-    if (shouldBeAdmin && ADMIN_PASSWORD) {
-      cookieStore.set('admin_key', ADMIN_PASSWORD, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        maxAge: 60 * 60 * 24, // 24 hours
-        path: '/',
-      })
-    }
-
-    return NextResponse.json({
-      data: {
-        user: authData.user,
-        session: authData.session,
-        customer,
-        isAdmin: shouldBeAdmin,
-        redirectUrl: shouldBeAdmin ? '/admin' : '/orders',
+    // Load, or idempotently initialise, the customer profile for the VERIFIED auth user id.
+    const service = await createServiceClient()
+    const { error: upsertError } = await service.from('customers').upsert(
+      {
+        id: user.id,
+        email: user.email ?? email,
+        name: String(user.user_metadata?.name || (user.email ?? email).split('@')[0]).slice(0, 100),
       },
-      message: shouldBeAdmin ? 'Admin logged in successfully' : 'Signed in successfully',
-    })
-  } catch (error: any) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
+      { onConflict: 'id', ignoreDuplicates: true }
+    )
+    if (upsertError) {
+      console.error('[login] profile init failed:', upsertError.code)
+      return apiError('Could not load your account. Please try again.', 500)
     }
-    console.error('Unhandled login API error:', error)
-    return NextResponse.json({ error: error?.message || 'Login failed' }, { status: 500 })
+
+    const { data: customer, error: customerError } = await service
+      .from('customers')
+      .select('id, name, email, phone, address, account_credit')
+      .eq('id', user.id)
+      .maybeSingle()
+    if (customerError || !customer) return apiError('Could not load your account. Please try again.', 500)
+
+    // The session lives in HttpOnly cookies set by Supabase; no tokens are returned in the body.
+    return jsonNoStore({
+      data: { user: { id: user.id, email: user.email }, customer, redirectUrl: '/orders' },
+      message: 'Signed in successfully',
+    })
+  } catch (err) {
+    return handleUnexpected(err, 'login')
   }
 }

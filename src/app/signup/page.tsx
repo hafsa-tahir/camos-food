@@ -34,13 +34,8 @@ export default function SignupPage() {
       if (!response.ok || res.error) {
         toast.error(res.error || 'Signup failed. Please try again.')
       } else {
-        toast.success(res.message || 'Account created successfully!')
-        if (res.data?.redirectUrl === '/admin') {
-          window.location.href = '/admin'
-        } else {
-          router.push('/orders')
-          router.refresh()
-        }
+        toast.success(res.message || 'Check your email to confirm your account, then sign in.')
+        router.push('/login')
       }
     } catch (err: any) {
       toast.error(err?.message || 'Signup failed. Please try again.')
