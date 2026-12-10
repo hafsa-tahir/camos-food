@@ -8,7 +8,7 @@ All database work is **additive**. Nothing here drops tables, deletes customers/
 |---|---|
 | `004_security_foundation.sql` | `admin_users`, `admin_audit_logs` (append-only), `rate_limit_counters` + `rate_limit_hit()`, **disables `increment_credit()`**, replaces over-broad RLS policies, revokes table/column privileges, makes `weekly_subscriptions` private + owned, adds NOT VALID integrity constraints, fixes contradictory `NOT NULL` + `ON DELETE SET NULL` FKs. |
 | `005_financial_core.sql` | `credit_ledger` (+ opening balances), `coupon_redemptions`, `payment_transactions`, `payment_proofs`, `webhook_events`, `order_status_history`, payment/fulfilment columns on `orders` (legacy rows flagged `payment_needs_review`), and the service-role-only functions `create_order_secure`, `settle_order_payment`, `cancel_order_unpaid`, `refund_order`, `mark_proof_submitted`, `set_fulfilment_status`, `admin_adjust_credit`. |
-| `006_catalog_seed.sql` | Generated from the in-repo catalog (`node scripts/generate-catalog-seed.mjs`). Gives every dish/plan a stable `legacy_slug`. **Never overwrites** existing rows' price/description/status (admin edits win); only inserts missing items. |
+| `006_catalog_seed.sql` | Generated from the in-repo catalog (`node scripts/generate-catalog-seed.mjs`). Gives every dish/plan a stable `legacy_slug`. **Never overwrites** existing rows' price/description/status (admin edits win); only inserts missing items. Run `scripts/catalog-preflight.sql` (read-only) first to review what would be inserted. |
 | `007_storage_payment_proofs.sql` | Creates the **private** `payment-proofs` bucket (no storage policies = no direct client access). |
 
 > 006 must be applied **before** the new app version goes live: the menu API now reads only the database (no in-code fallback), and checkout prices only database products.
@@ -27,7 +27,7 @@ All database work is **additive**. Nothing here drops tables, deletes customers/
 
 ### Functions
 All new write functions are `SECURITY DEFINER`, `SET search_path = public, pg_temp`, schema-qualified, and
-`REVOKE ALL … FROM PUBLIC, anon, authenticated; GRANT EXECUTE … TO service_role`. `increment_credit()` is neutralised
+`REVOKE ALL … FROM PUBLIC, anon, authenticated; GRANT EXECUTE … TO service_role`. Trigger functions in `public` (including `audit_admin_users_change`) also have EXECUTE revoked from `PUBLIC, anon, authenticated`. `increment_credit()` is neutralised
 (raises) and has **all** execute rights revoked, including `service_role`.
 
 ## Required pre-flight on production (read-only; run in SQL editor, save the output)

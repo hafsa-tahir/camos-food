@@ -23,7 +23,7 @@ We do **not** know that anyone exploited these. Do not delete evidence; export l
    ```
    Then apply the full migrations 004–007 as soon as staging verification passes.
 4. **Admin access**: change the value of `ADMIN_SECRET_KEY` in Vercel to a new random string and redeploy **or** (better) deploy the hardened release and remove the variable. Anyone who knew the old value had full admin.
-5. **Rotate secrets** (see checklist): admin secret, and — because the service-role key and anon key appear in `.env.local` on a developer machine and were pasted in tooling output during development — **rotate the Supabase service-role key** (Dashboard → Project Settings → API → *Reset*; update Vercel; redeploy). Rotating JWT secret invalidates all sessions, which also forces every customer to sign in again.
+5. **Rotate secrets** (see `CREDENTIAL_ROTATION_PLAN.md` for Option A vs Option B): delete `ADMIN_SECRET_KEY`, and — because `.env.local` was read in developer tooling output during development — **rotate the Supabase service-role key** (Option A: create new independent `sb_secret_`/`sb_publishable_` keys, deploy, then disable legacy keys with zero logout; or Option B: rotate the JWT secret, which signs everyone out).
 6. **Deploy the hardened release** after staging sign-off (see `SECURITY_DEPLOYMENT_CHECKLIST.md`).
 
 ## B. Investigate (read-only SQL)

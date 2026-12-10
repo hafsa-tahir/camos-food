@@ -98,3 +98,47 @@ To change a percentage: edit `src/lib/rewards/config.ts` (one place) and redeplo
 
 **Do not go live until you have ticked decisions 1-9 above.** The migration files are not applied to production, so
 changing `005_financial_core.sql` now is free; after it is applied, change rules with a new migration instead.
+
+---
+
+## Worked examples (current defaults: 10% friend discount, 20% owner self-discount, 20% owner reward of subtotal)
+
+### Example 1: Order of PKR 500 (Friend uses Owner's coupon, Cash on Delivery)
+1. **Checkout (`create_order_secure`):**
+   - Subtotal: **PKR 500**
+   - Friend discount (10% of 500): **- PKR 50**
+   - Payable total: **PKR 450**
+   - Coupon status: `reserved` (cannot be used by anyone else while pending).
+   - Owner reward balance change at checkout: **PKR 0** (unpaid orders never pay rewards).
+2. **Admin verifies cash collected (`settle_order_payment`):**
+   - Payment status becomes `verified`.
+   - Coupon status becomes `redeemed`, `times_used = 1`, `is_active = false`.
+   - Owner receives **PKR 100** (20% of PKR 500 subtotal) via `credit_ledger` (`type = 'referral_reward'`).
+3. **If the order is cancelled before payment (`cancel_order_unpaid`):**
+   - Coupon reservation becomes `released` (usable again). Owner receives **PKR 0**.
+
+### Example 2: Order of PKR 1,000 (Friend uses Owner's coupon + PKR 200 existing account credit, JazzCash)
+1. **Checkout (`create_order_secure`):**
+   - Subtotal: **PKR 1,000**
+   - Friend discount (10% of 1,000): **- PKR 100**
+   - Remaining before credit: **PKR 900**
+   - Account credit applied: **- PKR 200** (deducted atomically via `credit_ledger`, `type = 'credit_spent'`).
+   - Payable total via JazzCash: **PKR 700**
+   - Owner reward at checkout: **PKR 0**.
+2. **Customer uploads screenshot** -> payment status becomes `proof_submitted`. Still **PKR 0** reward.
+3. **Admin verifies JazzCash receipt of PKR 700 (`settle_order_payment`):**
+   - Owner receives **PKR 200** (20% of PKR 1,000 subtotal; **UNCONFIRMED RULE #4**: if you prefer 20% of actual cash paid PKR 700 = PKR 140, change `reward_amount` in `005_financial_core.sql`).
+4. **If Admin later refunds the order (`refund_order`):**
+   - Friend's **PKR 200** spent credit is returned (`credit_refund`).
+   - Owner's **PKR 200** reward is reversed (`reward_reversal`) if Owner still has >= PKR 200 balance; otherwise flagged `needs_owner_review` (never driven negative).
+
+### Example 3: Order of PKR 2,000 (Owner redeems their OWN coupon vs. Friend paying 100% with credit)
+- **Case 3a — Owner uses their own coupon (self-redemption, UNCONFIRMED RULE #3):**
+  - Subtotal: **PKR 2,000**
+  - Owner self-discount (20% of 2,000): **- PKR 400**
+  - Payable total: **PKR 1,600**
+  - Referral reward after payment: **PKR 0** (self-use never mints a referral reward).
+- **Case 3b — Friend uses Owner's coupon on PKR 2,000 order, and covers the remaining PKR 1,800 entirely with account credit:**
+  - Subtotal: **PKR 2,000**, Friend discount: **- PKR 200**, Credit applied: **- PKR 1,800**, Payable total: **PKR 0**.
+  - Payment method becomes `credit` and settles immediately.
+  - Referral reward to Owner: **PKR 0** (because `total = 0`, preventing circular credit-to-reward farming; **UNCONFIRMED RULE #6**).

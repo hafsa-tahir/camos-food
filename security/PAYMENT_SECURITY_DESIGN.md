@@ -25,7 +25,7 @@ daily-schedule availability check → `create_order_secure()`:
 * exact product lookup by UUID or exact `legacy_slug` (no name/partial matching, no "first product" fallback; unknown → error),
 * server-side price, deal validation (scope, minimum, dates, caps), coupon reservation, credit spend,
 * order + items + pending subscriptions + status history in **one transaction**,
-* **idempotent**: same `(customer, idempotency_key)` returns the original order (UNIQUE index) — double-click, retry, refresh or lost response never creates a second order or spends credit twice.
+* **idempotent**: same `(customer, idempotency_key)` is serialised with `pg_advisory_xact_lock` and checked against `orders.request_hash` (UNIQUE index) — double-click, retry, refresh or lost response never creates a second order or spends credit twice, and reusing a key with materially different contents is rejected with HTTP 409 (`idempotency_conflict`).
 
 ## JazzCash (manual verification)
 
@@ -44,10 +44,10 @@ Order stays `pending` (collection pending). When the driver has collected cash, 
 
 ## Stripe (optional)
 * Disabled automatically if `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET` are missing (JazzCash and COD are unaffected). A Checkout session is created **only** when the customer explicitly chose card payment.
-* Redirect URLs come from `NEXT_PUBLIC_APP_URL`, never from request headers. Returning to the success URL does **not** mark anything paid.
+* Redirect URLs come from `NEXT_PUBLIC_APP_URL`, never from request headers. Returning to the success URL does **not** mark anything paid. Checkout Session creation uses a per-order Stripe idempotency key (`camos-order-<order_id>`).
 * Webhook: signature verified on the raw body → each `event.id` processed once (`webhook_events`, retried safely after partial failure) →
   settlement happens only if the session id, customer, **amount_total**, **currency = PKR** and `payment_status = paid` all match the stored order →
-  `checkout.session.expired` / `async_payment_failed` release holds. Mismatches are recorded (`failed`) and never settled.
+  `checkout.session.expired` / `async_payment_failed` release holds. Mismatches are recorded (`failed`) and never settled. If money arrives for an already-cancelled/expired order, the event is recorded `failed` (`paid_for_non_payable_order: manual refund required`) and acknowledged so Stripe does not retry forever.
 * The card UI is not exposed in checkout today; the backend is ready if you enable it.
 
 ## Weekly subscriptions
