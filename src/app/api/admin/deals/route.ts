@@ -1,70 +1,66 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isAdmin, adminUnauthorized } from '@/lib/adminAuth'
-import { z } from 'zod'
-
-const dealSchema = z.object({
-  title: z.string().min(2),
-  description: z.string().optional(),
-  discount_type: z.enum(['percentage', 'flat']),
-  discount_value: z.number().positive(),
-  applies_to: z.enum(['storewide', 'item', 'category']),
-  item_id: z.string().min(1).optional(),
-  category: z.string().optional(),
-  min_order_amount: z.number().min(0).optional(),
-  max_discount_amount: z.number().optional(),
-  image_url: z.string().optional(),
-  starts_at: z.string().optional(),
-  ends_at: z.string().optional(),
-  is_active: z.boolean().optional(),
-})
+import { requireAdmin } from '@/lib/security/admin'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
+import { writeAudit } from '@/lib/security/audit'
+import { dealCreateSchema, dealUpdateSchema } from '@/lib/validation'
 
 export async function GET(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
-  const { data, error } = await supabase
-    .from('deals')
-    .select('*')
-    .order('created_at', { ascending: false })
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ data: data || [] })
+  const auth = await requireAdmin(request, { minRole: 'administrator' })
+  if (!auth.ok) return auth.response
+  try {
+    const service = await createServiceClient()
+    const { data, error } = await service.from('deals').select('*').order('created_at', { ascending: false }).limit(200)
+    if (error) return mapDbError(error)
+    return jsonNoStore({ data: data || [] })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:deals:list')
+  }
 }
 
 export async function POST(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
+  const auth = await requireAdmin(request, { minRole: 'administrator' })
+  if (!auth.ok) return auth.response
   try {
-    const body = await request.json()
-    const parsed = dealSchema.parse(body)
+    const parsed = dealCreateSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid deal.', 400)
 
-    const { data, error } = await supabase
+    const service = await createServiceClient()
+    const { data, error } = await service
       .from('deals')
-      .insert({ ...parsed, is_active: parsed.is_active ?? true })
+      .insert({ ...parsed.data, is_active: parsed.data.is_active ?? true })
       .select()
       .single()
+    if (error || !data) return mapDbError(error)
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-    return NextResponse.json({ data, message: 'Deal created' })
+    await writeAudit({ actorId: auth.ctx.userId, action: 'deal.created', resourceType: 'deal', resourceId: data.id, after: { title: data.title, type: data.discount_type, value: data.discount_value } })
+    return jsonNoStore({ data, message: 'Deal created' })
   } catch (err) {
-    if (err instanceof z.ZodError) return NextResponse.json({ error: err.errors[0].message }, { status: 400 })
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleUnexpected(err, 'admin:deals:create')
   }
 }
 
 export async function PATCH(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
+  const auth = await requireAdmin(request, { minRole: 'administrator' })
+  if (!auth.ok) return auth.response
+  try {
+    const id = request.nextUrl.searchParams.get('id')
+    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return apiError('Deal ID required.', 400)
 
-  const { searchParams } = new URL(request.url)
-  const id = searchParams.get('id')
-  if (!id) return NextResponse.json({ error: 'Deal ID required' }, { status: 400 })
+    const parsed = dealUpdateSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid deal update.', 400)
+    if (Object.keys(parsed.data).length === 0) return apiError('No fields to update.', 400)
 
-  const body = await request.json()
-  const { data, error } = await supabase.from('deals').update(body).eq('id', id).select().single()
+    const service = await createServiceClient()
+    const { data: before } = await service.from('deals').select('title, discount_type, discount_value, is_active').eq('id', id).maybeSingle()
+    if (!before) return apiError('Deal not found.', 404)
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-  return NextResponse.json({ data, message: 'Deal updated' })
+    const { data, error } = await service.from('deals').update(parsed.data).eq('id', id).select().single()
+    if (error || !data) return mapDbError(error)
+
+    await writeAudit({ actorId: auth.ctx.userId, action: 'deal.updated', resourceType: 'deal', resourceId: id, before, after: parsed.data })
+    return jsonNoStore({ data, message: 'Deal updated' })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:deals:update')
+  }
 }

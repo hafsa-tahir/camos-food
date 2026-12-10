@@ -1,50 +1,26 @@
-import { NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
 
 export async function GET() {
   try {
     const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('Unauthorized', 401)
+    const userId = userData.user.id
 
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const [{ data: coupons, error }, { data: customer }] = await Promise.all([
+      supabase
+        .from('coupons')
+        .select('id, code, friend_discount_percent, owner_reward_amount, max_uses, times_used, is_active, created_at')
+        .eq('owner_id', userId)
+        .is('archived_at', null)
+        .order('created_at', { ascending: false }),
+      supabase.from('customers').select('account_credit').eq('id', userId).maybeSingle(),
+    ])
+    if (error) return apiError('Could not load your coupons.', 500)
 
-    const serviceClient = await createServiceClient()
-
-    let ownerIds: string[] = [user.id]
-    if (user.email) {
-      const { data: matchedCust } = await serviceClient
-        .from('customers')
-        .select('id')
-        .eq('email', user.email)
-      if (matchedCust && matchedCust.length > 0) {
-        ownerIds = Array.from(new Set([...ownerIds, ...matchedCust.map((c) => c.id)]))
-      }
-    }
-
-    const { data, error } = await serviceClient
-      .from('coupons')
-      .select('*')
-      .in('owner_id', ownerIds)
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
-    }
-
-    // Fetch customer's latest reward balance / credit
-    const { data: customer } = await serviceClient
-      .from('customers')
-      .select('account_credit')
-      .eq('id', user.id)
-      .maybeSingle()
-
-    return NextResponse.json({
-      data: data || [],
-      account_credit: Number(customer?.account_credit || 0),
-    })
-  } catch (err: any) {
-    return NextResponse.json({ data: [], account_credit: 0 })
+    return jsonNoStore({ data: coupons || [], account_credit: Number(customer?.account_credit || 0) })
+  } catch (err) {
+    return handleUnexpected(err, 'coupons:mine')
   }
 }

@@ -59,10 +59,16 @@ export function calculateDailyCalories(input: CalorieCalculationInput): number {
 // ============================================================
 
 export function generateCouponCode(_name?: string): string {
+  // Cryptographically secure (Web Crypto, available in browsers and Node) with rejection sampling.
+  // Real coupon creation happens server-side in /api/coupons; this is kept for compatibility.
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const max = Math.floor(256 / chars.length) * chars.length
   let randomStr = ''
-  for (let i = 0; i < 6; i++) {
-    randomStr += chars.charAt(Math.floor(Math.random() * chars.length))
+  while (randomStr.length < 6) {
+    const bytes = crypto.getRandomValues(new Uint8Array(12))
+    for (const b of bytes) {
+      if (b < max && randomStr.length < 6) randomStr += chars.charAt(b % chars.length)
+    }
   }
   return `CAMO-${randomStr}`
 }

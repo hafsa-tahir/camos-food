@@ -1,53 +1,45 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { NextRequest } from 'next/server'
 import { z } from 'zod'
+import { createClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
+import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
 
-const suggestSchema = z.object({
-  name: z.string().min(2).max(100),
-  description: z.string().max(500).optional(),
-  price: z.number().positive(),
-  calories: z.number().int().positive(),
-  protein_g: z.number().min(0).optional(),
-  carbs_g: z.number().min(0).optional(),
-  fat_g: z.number().min(0).optional(),
-  tags: z.array(z.string()).optional(),
-  category: z.string().optional(),
-})
+const suggestSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100),
+    description: z.string().trim().max(500).optional(),
+    price: z.number().positive().max(100000),
+    calories: z.number().int().positive().max(5000),
+    protein_g: z.number().min(0).max(500).optional(),
+    carbs_g: z.number().min(0).max(1000).optional(),
+    fat_g: z.number().min(0).max(500).optional(),
+    tags: z.array(z.string().trim().min(1).max(40).regex(/^[^:]+$/)).max(10).optional(), // ':' is reserved for system tags
+    category: z.string().regex(/^[a-z][a-z_]{1,29}$/).optional(),
+  })
+  .strict()
 
+/** A customer suggestion is always PENDING and always attributed to the authenticated user (enforced again by RLS). */
 export async function POST(request: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   try {
-    const body = await request.json()
-    const parsed = suggestSchema.parse(body)
+    const supabase = await createClient()
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('Unauthorized', 401)
 
-    const { data, error } = await supabase
+    const limited = await enforceRateLimit(RATE_RULES.suggest, userData.user.id)
+    if (!limited.ok) return limited.response!
+
+    const parsed = suggestSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid suggestion.', 400)
+
+    const { error } = await supabase
       .from('food_items')
-      .insert({
-        ...parsed,
-        status: 'pending',
-        submitted_by: user.id,
-      })
-      .select()
-      .single()
-
+      .insert({ ...parsed.data, status: 'pending', submitted_by: userData.user.id })
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 })
+      console.error('[suggest] insert failed:', error.code)
+      return apiError('Could not submit your suggestion.', 400)
     }
-
-    return NextResponse.json({
-      data,
-      message: 'Food item suggestion submitted for review!',
-    })
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
-    }
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return jsonNoStore({ message: 'Food item suggestion submitted for review!' })
+  } catch (err) {
+    return handleUnexpected(err, 'menu:suggest')
   }
 }

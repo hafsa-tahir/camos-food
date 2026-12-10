@@ -609,7 +609,7 @@ export default function HomepageClient() {
                   <button
                     onClick={() => {
                       addItem({
-                        id: `subscription-winter_7-${Date.now()}`,
+                        id: 'plan-winter_7',
                         name: '7-Day Winter Desi Plan',
                         price: 4400,
                         image_url: '/items/beef-nihari.jpg',

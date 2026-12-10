@@ -1,36 +1,26 @@
-import { NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { NextRequest } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
 
-export async function GET() {
-  const supabase = await createClient()
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
+const ORDER_COLUMNS =
+  'id, created_at, subtotal, discount_amount, total, credit_applied, status, fulfilment_status, payment_status, payment_method, delivery_address, notes, order_items(id, quantity, price_at_order, name_at_order, food_items(name, image_url))'
 
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+/** Same as GET /api/orders; kept for backwards compatibility with the orders page. */
+export async function GET(_request: NextRequest) {
+  try {
+    const supabase = await createClient()
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('Unauthorized', 401)
+
+    const { data, error } = await supabase
+      .from('orders')
+      .select(ORDER_COLUMNS)
+      .eq('customer_id', userData.user.id)
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (error) return mapDbError(error)
+    return jsonNoStore({ data: data || [] })
+  } catch (err) {
+    return handleUnexpected(err, 'orders:mine')
   }
-
-  const serviceClient = await createServiceClient()
-
-  let customerIds: string[] = [user.id]
-  if (user.email) {
-    const { data: matchedCust } = await serviceClient
-      .from('customers')
-      .select('id')
-      .eq('email', user.email)
-    if (matchedCust && matchedCust.length > 0) {
-      customerIds = Array.from(new Set([...customerIds, ...matchedCust.map((c) => c.id)]))
-    }
-  }
-
-  const { data, error } = await serviceClient
-    .from('orders')
-    .select('*, order_items(*, food_items(name, image_url))')
-    .in('customer_id', customerIds)
-    .order('created_at', { ascending: false })
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
-
-  return NextResponse.json({ data: data || [] })
 }

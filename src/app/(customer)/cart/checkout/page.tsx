@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useCartStore } from '@/store/cartStore'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, MapPin, Tag, ShieldCheck, ShoppingBag, CreditCard, Banknote, QrCode, Copy, Check, Upload, Sparkles } from 'lucide-react'
@@ -32,6 +32,9 @@ export default function CheckoutPage() {
   const [validatingCoupon, setValidatingCoupon] = useState(false)
   const [useRewardCredit, setUseRewardCredit] = useState(false)
   const [loadingOrder, setLoadingOrder] = useState(false)
+  // One key per checkout attempt: double clicks / retries / refreshes can never create a second order.
+  const idempotencyKey = useRef<string>(crypto.randomUUID())
+  const [pendingOrder, setPendingOrder] = useState<{ id: string; needsProof: boolean } | null>(null)
 
   const jazzcashNumber = '03040266618'
   const jazzcashName = 'Muhammad Ali'
@@ -83,17 +86,17 @@ export default function CheckoutPage() {
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: couponCode, subtotal: total }),
+        body: JSON.stringify({
+          code: couponCode,
+          // Server prices these lines itself; a client subtotal is never trusted.
+          items: items.map((i) => ({ food_item_id: i.food_item.id, quantity: i.quantity })),
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Invalid coupon')
 
       setAppliedCoupon(data.data)
-      toast.success(
-        data.data.is_owner_reward
-          ? `20% Creator Reward Applied! Saved PKR ${data.data.discount_amount} (20% OFF)!`
-          : `Referral code applied! Saved PKR ${data.data.discount_amount} (10% OFF)!`
-      )
+      toast.success(data.message || 'Coupon applied!')
     } catch (err: any) {
       toast.error(err.message || 'Could not apply coupon')
       setAppliedCoupon(null)
@@ -121,12 +124,12 @@ export default function CheckoutPage() {
       return
     }
 
-    if (finalTotal > 0 && paymentMethod === 'jazzcash') {
-      if (!transactionId.trim()) {
-        toast.error('Please enter your 12-digit JazzCash Transaction ID (TID)')
+    if (finalTotal > 0 && paymentMethod === 'jazzcash' && !pendingOrder) {
+      if (!/^[A-Za-z0-9_-]{6,40}$/.test(transactionId.trim().replace(/\s+/g, ''))) {
+        toast.error('Please enter your JazzCash transaction ID (letters and numbers only)')
         return
       }
-      if (!proofFile && !proofPreview) {
+      if (!proofFile) {
         toast.error('Please upload your JazzCash transaction screenshot proof')
         return
       }
@@ -135,39 +138,56 @@ export default function CheckoutPage() {
     setLoadingOrder(true)
 
     try {
-      const paymentLabel = finalTotal === 0
-        ? 'Paid Completely With Camo Reward Points'
-        : paymentMethod === 'jazzcash'
-        ? 'JazzCash Direct Transfer'
-        : 'Cash on Delivery (COD)'
+      let orderId = pendingOrder?.id ?? null
+      let needsProof = pendingOrder?.needsProof ?? false
 
-      const payload = {
-        items: items.map((i) => ({
-          food_item_id: i.food_item.id,
-          quantity: i.quantity,
-        })),
-        delivery_address: address,
-        notes: `[Payment Method: ${paymentLabel}] ${
-          finalTotal > 0 && paymentMethod === 'jazzcash' ? `(JazzCash TID: ${transactionId.trim()})` : ''
-        } ${notes.trim()}`,
-        ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
-        ...(rewardCreditToUse > 0 ? { reward_credit_used: rewardCreditToUse } : {}),
+      if (!orderId) {
+        // Only ids, quantities and choices are sent. Prices / totals are always computed by the server.
+        const payload = {
+          items: items.map((i) => ({ food_item_id: i.food_item.id, quantity: i.quantity })),
+          payment_method: paymentMethod,
+          delivery_address: address,
+          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          idempotency_key: idempotencyKey.current,
+          ...(paymentMethod === 'jazzcash' ? { jazzcash_reference: transactionId.trim() } : {}),
+          ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
+          ...(rewardCreditToUse > 0 ? { reward_credit_used: rewardCreditToUse } : {}),
+        }
+
+        const res = await fetch('/api/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Failed to place order')
+
+        orderId = data.data.order_id as string
+        needsProof = Boolean(data.data.requires_proof)
+        setPendingOrder({ id: orderId, needsProof })
       }
 
-      const res = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Failed to place order')
+      // The screenshot is really uploaded (private storage). The cart is only cleared, and success only
+      // shown, once the server confirms the proof is stored. On failure the user can simply retry.
+      if (needsProof) {
+        if (!proofFile) throw new Error('Please attach your payment screenshot to finish this order.')
+        const form = new FormData()
+        form.append('proof', proofFile)
+        const proofRes = await fetch(`/api/orders/${orderId}/payment-proof`, { method: 'POST', body: form })
+        const proofData = await proofRes.json().catch(() => ({}))
+        if (!proofRes.ok) {
+          throw new Error(
+            (proofData.error || 'Your screenshot could not be uploaded.') +
+              ' Your order is saved — please try uploading the screenshot again.'
+          )
+        }
+      }
 
       toast.success(
         finalTotal === 0
           ? 'Order placed and paid entirely with your Camo Reward Points!'
           : paymentMethod === 'jazzcash'
-          ? 'Order placed! JazzCash payment proof submitted for verification.'
+          ? 'Order placed! Your payment proof was received and will be verified shortly.'
           : 'Order placed successfully! Cash on delivery.'
       )
       clearCart()
@@ -370,7 +390,7 @@ export default function CheckoutPage() {
                         required={paymentMethod === 'jazzcash'}
                         value={transactionId}
                         onChange={(e) => setTransactionId(e.target.value)}
-                        placeholder="Enter 12-digit TID e.g. 104829501928"
+                        placeholder="Enter your JazzCash transaction ID"
                         className="w-full p-3.5 rounded-xl bg-white text-[#C7230F] font-black text-sm outline-none placeholder:text-gray-400"
                       />
                     </div>
@@ -506,8 +526,8 @@ export default function CheckoutPage() {
                   </div>
                   <p className="text-[11px] text-[#C7230F]/80 font-bold leading-normal">
                     {appliedCoupon.is_owner_reward
-                      ? '✓ Your 20% Creator Reward has been deducted directly from your payable order total!'
-                      : 'Single-use referral key: when you click "Place Order" below, this key will be marked as REDEEMED and your referrer will receive their 20% reward points!'}
+                      ? '✓ Your reward discount is applied to your payable total (final amount is confirmed by the server at checkout).'
+                      : 'Single-use referral key: it is reserved for this order. Your referrer receives their reward once your payment is verified.'}
                   </p>
                 </div>
               )}

@@ -1,0 +1,100 @@
+import { NextRequest } from 'next/server'
+import { createServiceClient } from '@/lib/supabase/server'
+import { requireAdmin } from '@/lib/security/admin'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
+import { writeAudit } from '@/lib/security/audit'
+import { paymentActionSchema } from '@/lib/validation'
+import { PAYMENT_PROOF_BUCKET } from '@/lib/payments/proof'
+
+const idOk = (id: string) => /^[0-9a-f-]{36}$/i.test(id)
+
+/** Review a JazzCash order: payment details + short-lived signed URLs for the stored proofs. */
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAdmin(request, { minRole: 'staff' })
+  if (!auth.ok) return auth.response
+  try {
+    const { id } = await params
+    if (!idOk(id)) return apiError('Order not found.', 404)
+
+    const service = await createServiceClient()
+    const { data: order } = await service
+      .from('orders')
+      .select('id, total, payment_method, payment_status, payment_reference, payment_needs_review')
+      .eq('id', id)
+      .maybeSingle()
+    if (!order) return apiError('Order not found.', 404)
+
+    const { data: proofs } = await service
+      .from('payment_proofs')
+      .select('id, storage_path, mime_type, created_at')
+      .eq('order_id', id)
+      .order('created_at', { ascending: false })
+
+    const signed = await Promise.all(
+      (proofs || []).map(async (p) => {
+        const { data } = await service.storage.from(PAYMENT_PROOF_BUCKET).createSignedUrl(p.storage_path, 60) // 60 seconds
+        return { id: p.id, created_at: p.created_at, mime_type: p.mime_type, url: data?.signedUrl ?? null }
+      })
+    )
+
+    await writeAudit({ actorId: auth.ctx.userId, action: 'payment_proof.viewed', resourceType: 'order', resourceId: id })
+    return jsonNoStore({ data: { order, proofs: signed } })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:payment:get')
+  }
+}
+
+/** verify | reject | refund. Only these actions can change payment state. */
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await requireAdmin(request, { minRole: 'administrator', stepUp: true })
+  if (!auth.ok) return auth.response
+  try {
+    const { id } = await params
+    if (!idOk(id)) return apiError('Order not found.', 404)
+
+    const parsed = paymentActionSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid request.', 400)
+    const action = parsed.data
+
+    const service = await createServiceClient()
+    const { data: order } = await service
+      .from('orders')
+      .select('id, total, payment_method, payment_status')
+      .eq('id', id)
+      .maybeSingle()
+    if (!order) return apiError('Order not found.', 404)
+    const before = { payment_status: order.payment_status }
+
+    if (action.action === 'verify') {
+      // A screenshot alone is NOT payment. The admin confirms the real received amount.
+      if (order.payment_method === 'jazzcash') {
+        if (!['proof_submitted', 'under_review'].includes(order.payment_status)) return apiError('No payment proof has been submitted for this order yet.', 409)
+        if (action.received_amount === undefined) return apiError('Enter the amount you actually received in JazzCash.', 400)
+      }
+      if (order.payment_method === 'stripe') return apiError('Card payments are verified automatically by Stripe.', 409)
+
+      const { error } = await service.rpc('settle_order_payment', {
+        p_order: id, p_actor: auth.ctx.userId, p_provider_ref: null, p_received: action.received_amount ?? Number(order.total),
+      })
+      if (error) return mapDbError(error)
+      await writeAudit({ actorId: auth.ctx.userId, action: 'payment.verified', resourceType: 'order', resourceId: id, before, after: { payment_status: 'verified', received: action.received_amount ?? null } })
+      return jsonNoStore({ message: 'Payment verified.', data: { id, payment_status: 'verified' } })
+    }
+
+    if (action.action === 'reject') {
+      const { error } = await service.rpc('cancel_order_unpaid', {
+        p_order: id, p_actor: auth.ctx.userId, p_reason: action.reason, p_payment_status: 'rejected',
+      })
+      if (error) return mapDbError(error)
+      await writeAudit({ actorId: auth.ctx.userId, action: 'payment.rejected', resourceType: 'order', resourceId: id, before, after: { payment_status: 'rejected', reason: action.reason } })
+      return jsonNoStore({ message: 'Payment rejected and order cancelled.', data: { id, payment_status: 'rejected' } })
+    }
+
+    const { error } = await service.rpc('refund_order', { p_order: id, p_actor: auth.ctx.userId, p_reason: action.reason })
+    if (error) return mapDbError(error)
+    await writeAudit({ actorId: auth.ctx.userId, action: 'payment.refunded', resourceType: 'order', resourceId: id, before, after: { payment_status: 'refunded', reason: action.reason } })
+    return jsonNoStore({ message: 'Order refunded. Remember to return the cash outside the app.', data: { id, payment_status: 'refunded' } })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:payment:action')
+  }
+}

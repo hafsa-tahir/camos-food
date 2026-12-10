@@ -248,7 +248,7 @@ export default function DealsPage() {
 
   const handleSubscribe = (plan: SubscriptionPlanCard = selectedPlan) => {
     addItem({
-      id: `subscription-${plan.id}-${Date.now()}`,
+      id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plan.id) ? plan.id : `plan-${plan.id}`,
       name: plan.title,
       price: plan.price,
       image_url: plan.id === 'winter_7' ? '/items/beef-nihari.jpg' : '/items/chicken-fajita-rice-bowl.jpg',

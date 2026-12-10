@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getPakistanDateString } from '@/lib/schedule'
 import { createClient } from '@/lib/supabase/server'
 import { getMealSlotTargets } from '@/lib/utils'
 import { FoodItem } from '@/lib/types'
@@ -12,7 +13,10 @@ export async function GET(request: NextRequest) {
   }
 
   const { searchParams } = new URL(request.url)
-  const date = searchParams.get('date') || new Date().toISOString().split('T')[0]
+  const date = searchParams.get('date') || getPakistanDateString()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return NextResponse.json({ error: 'Invalid date.' }, { status: 400 })
+  }
 
   // Get diet profile
   const { data: profile } = await supabase

@@ -1,68 +1,49 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isAdmin, adminUnauthorized } from '@/lib/adminAuth'
-import { z } from 'zod'
+import { requireAdmin } from '@/lib/security/admin'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
+import { writeAudit } from '@/lib/security/audit'
+import { menuCreateSchema } from '@/lib/validation'
 
-const itemSchema = z.object({
-  name: z.string().min(2),
-  description: z.string().optional(),
-  price: z.number().positive(),
-  calories: z.number().int().positive(),
-  protein_g: z.number().min(0).optional(),
-  carbs_g: z.number().min(0).optional(),
-  fat_g: z.number().min(0).optional(),
-  tags: z.array(z.string()).optional(),
-  category: z.string().optional(),
-  image_url: z.string().optional(),
-  is_featured: z.boolean().optional(),
-  sort_order: z.number().optional(),
-  status: z.enum(['active', 'inactive', 'pending', 'rejected']).optional(),
-})
+const COLUMNS = 'id, name, description, price, calories, protein_g, carbs_g, fat_g, tags, image_url, category, status, is_featured, sort_order, legacy_slug, created_at, updated_at'
 
 export async function GET(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
+  const auth = await requireAdmin(request, { minRole: 'administrator' })
+  if (!auth.ok) return auth.response
+  try {
+    const status = request.nextUrl.searchParams.get('status')
+    if (status && !['active', 'inactive', 'pending', 'rejected'].includes(status)) return apiError('Invalid status filter.', 400)
 
-  const { searchParams } = new URL(request.url)
-  const status = searchParams.get('status')
-
-  let query = supabase.from('food_items').select('*').order('sort_order')
-
-  if (status) query = query.eq('status', status)
-
-  const { data, error } = await query
-  
-  // Combine database items with REAL_MENU_ITEMS from menuData.ts
-  const dbItems = data || []
-  const { REAL_MENU_ITEMS } = await import('@/lib/menuData')
-
-  // Find items in REAL_MENU_ITEMS that are not yet in dbItems (by name or id)
-  const existingNames = new Set(dbItems.map((i) => i.name.toLowerCase()))
-  const missingRealItems = REAL_MENU_ITEMS.filter((i) => !existingNames.has(i.name.toLowerCase()))
-
-  const allItems = [...dbItems, ...missingRealItems]
-
-  return NextResponse.json({ data: allItems })
+    const service = await createServiceClient()
+    let query = service.from('food_items').select(COLUMNS).order('sort_order').limit(500)
+    if (status) query = query.eq('status', status)
+    const { data, error } = await query
+    if (error) return mapDbError(error)
+    // The database is the single source of truth: no in-code fallback items are merged in.
+    return jsonNoStore({ data: data || [] })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:menu:list')
+  }
 }
 
 export async function POST(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
+  const auth = await requireAdmin(request, { minRole: 'administrator' })
+  if (!auth.ok) return auth.response
   try {
-    const body = await request.json()
-    const parsed = itemSchema.parse(body)
+    const parsed = menuCreateSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid menu item.', 400)
 
-    const { data, error } = await supabase
+    const service = await createServiceClient()
+    const { data, error } = await service
       .from('food_items')
-      .insert({ ...parsed, status: parsed.status || 'active' })
-      .select()
+      .insert({ ...parsed.data, status: parsed.data.status || 'active' })
+      .select(COLUMNS)
       .single()
+    if (error || !data) return mapDbError(error)
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-    return NextResponse.json({ data, message: 'Food item created' })
+    await writeAudit({ actorId: auth.ctx.userId, action: 'menu.created', resourceType: 'food_item', resourceId: data.id, after: { name: data.name, price: data.price, status: data.status } })
+    return jsonNoStore({ data, message: 'Food item created' })
   } catch (err) {
-    if (err instanceof z.ZodError) return NextResponse.json({ error: err.errors[0].message }, { status: 400 })
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleUnexpected(err, 'admin:menu:create')
   }
 }

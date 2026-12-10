@@ -1,104 +1,113 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { calculateDailyCalories } from '@/lib/utils'
+import { NextRequest } from 'next/server'
 import { z } from 'zod'
+import { createClient } from '@/lib/supabase/server'
+import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
+import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
+import { calculateDailyCalories } from '@/lib/utils'
 
-const profileSchema = z.object({
-  name: z.string().min(2).optional(),
-  phone: z.string().optional(),
-  address: z.string().optional(),
-  weight_kg: z.number().optional(),
-  height_cm: z.number().optional(),
-  age: z.number().optional(),
-  gender: z.enum(['male', 'female']).optional(),
-  activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).optional(),
-  goal: z.enum(['lose_weight', 'maintain', 'gain_weight']).optional(),
-  restrictions: z.array(z.string()).optional(),
-})
+// Only profile fields. Balances, ids, roles and e-mail are not editable here (strict => rejected).
+const profileSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100).optional(),
+    phone: z.string().trim().max(30).regex(/^[0-9+\-()\s]*$/, 'Invalid phone number').optional(),
+    address: z.string().trim().max(500).optional(),
+    weight_kg: z.number().min(20).max(400).optional(),
+    height_cm: z.number().min(80).max(260).optional(),
+    age: z.number().int().min(10).max(100).optional(),
+    gender: z.enum(['male', 'female']).optional(),
+    activity_level: z.enum(['sedentary', 'light', 'moderate', 'active', 'very_active']).optional(),
+    goal: z.enum(['lose_weight', 'maintain', 'gain_weight']).optional(),
+    restrictions: z.array(z.string().trim().max(50)).max(20).optional(),
+  })
+  .strict()
+
+const CUSTOMER_COLUMNS = 'id, name, email, phone, address, account_credit, avatar_url'
 
 export async function GET() {
-  const supabase = await createClient()
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  try {
+    const supabase = await createClient()
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('Unauthorized', 401)
+    const userId = userData.user.id
 
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    // User-scoped client: RLS guarantees these are the caller's own rows.
+    const [{ data: customer }, { data: dietProfile }] = await Promise.all([
+      supabase.from('customers').select(CUSTOMER_COLUMNS).eq('id', userId).maybeSingle(),
+      supabase.from('diet_profiles').select('*').eq('customer_id', userId).maybeSingle(),
+    ])
+    return jsonNoStore({ data: { customer, diet_profile: dietProfile } })
+  } catch (err) {
+    return handleUnexpected(err, 'profile:get')
   }
-
-  const serviceClient = await createServiceClient()
-  const [{ data: customer }, { data: dietProfile }] = await Promise.all([
-    serviceClient.from('customers').select('*').eq('id', user.id).maybeSingle(),
-    serviceClient.from('diet_profiles').select('*').eq('customer_id', user.id).maybeSingle(),
-  ])
-
-  return NextResponse.json({ data: { customer, diet_profile: dietProfile } })
 }
 
 export async function POST(request: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   try {
-    const body = await request.json()
-    const parsed = profileSchema.parse(body)
+    const supabase = await createClient()
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('Unauthorized', 401)
+    const userId = userData.user.id
 
-    // Update customer
-    if (parsed.name || parsed.phone || parsed.address) {
-      await supabase.from('customers').update({
-        ...(parsed.name && { name: parsed.name }),
-        ...(parsed.phone !== undefined && { phone: parsed.phone }),
-        ...(parsed.address !== undefined && { address: parsed.address }),
-      }).eq('id', user.id)
+    const limited = await enforceRateLimit(RATE_RULES.profileWrite, userId, false)
+    if (!limited.ok) return limited.response!
+
+    const parsed = profileSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError(parsed.error.issues[0]?.message || 'Invalid profile data.', 400)
+    const input = parsed.data
+
+    const customerUpdate: Record<string, string> = {}
+    if (input.name !== undefined) customerUpdate.name = input.name
+    if (input.phone !== undefined) customerUpdate.phone = input.phone
+    if (input.address !== undefined) customerUpdate.address = input.address
+
+    if (Object.keys(customerUpdate).length > 0) {
+      const { error } = await supabase.from('customers').update(customerUpdate).eq('id', userId)
+      if (error) {
+        console.error('[profile] customer update failed:', error.code)
+        return apiError('Could not update your profile.', 500)
+      }
     }
 
-    // Update/insert diet profile
     const dietFields = {
-      weight_kg: parsed.weight_kg,
-      height_cm: parsed.height_cm,
-      age: parsed.age,
-      gender: parsed.gender,
-      activity_level: parsed.activity_level,
-      goal: parsed.goal,
-      restrictions: parsed.restrictions,
+      weight_kg: input.weight_kg,
+      height_cm: input.height_cm,
+      age: input.age,
+      gender: input.gender,
+      activity_level: input.activity_level,
+      goal: input.goal,
+      restrictions: input.restrictions,
     }
+    const provided = Object.fromEntries(Object.entries(dietFields).filter(([, v]) => v !== undefined))
 
-    const hasDietFields = Object.values(dietFields).some((v) => v !== undefined)
-    if (hasDietFields) {
-      // Calculate calorie target if we have all required fields
+    if (Object.keys(provided).length > 0) {
+      const { data: existing, error: readError } = await supabase.from('diet_profiles').select('*').eq('customer_id', userId).maybeSingle()
+      if (readError) return apiError('Could not update your profile.', 500)
+
+      // Only provided fields override stored ones (omitted fields never become undefined/null).
+      const merged = { ...(existing || {}), ...provided } as Record<string, any>
       let calorie_target: number | undefined
-      const { data: existing } = await supabase
-        .from('diet_profiles')
-        .select('*')
-        .eq('customer_id', user.id)
-        .single()
-
-      const merged = { ...existing, ...dietFields }
       if (merged.weight_kg && merged.height_cm && merged.age && merged.gender && merged.activity_level && merged.goal) {
         calorie_target = calculateDailyCalories({
-          weight_kg: merged.weight_kg,
-          height_cm: merged.height_cm,
-          age: merged.age,
+          weight_kg: Number(merged.weight_kg),
+          height_cm: Number(merged.height_cm),
+          age: Number(merged.age),
           gender: merged.gender,
           activity_level: merged.activity_level,
           goal: merged.goal,
         })
       }
 
-      await supabase.from('diet_profiles').upsert({
-        customer_id: user.id,
-        ...Object.fromEntries(Object.entries(dietFields).filter(([, v]) => v !== undefined)),
-        ...(calorie_target && { calorie_target }),
-      }, { onConflict: 'customer_id' })
+      const { error } = await supabase
+        .from('diet_profiles')
+        .upsert({ customer_id: userId, ...provided, ...(calorie_target ? { calorie_target } : {}) }, { onConflict: 'customer_id' })
+      if (error) {
+        console.error('[profile] diet upsert failed:', error.code)
+        return apiError('Could not update your diet profile.', 500)
+      }
     }
 
-    return NextResponse.json({ message: 'Profile updated successfully' })
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors[0].message }, { status: 400 })
-    }
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return jsonNoStore({ message: 'Profile updated successfully' })
+  } catch (err) {
+    return handleUnexpected(err, 'profile:update')
   }
 }

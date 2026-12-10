@@ -31,7 +31,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatPrice } from '@/lib/utils'
-
+import { createClient as createBrowserSupabase } from '@/lib/supabase/client'
 interface OrderItem {
   id: string
   quantity: number
@@ -51,6 +51,12 @@ interface Order {
   notes?: string
   customers?: { name: string; email: string; phone: string }
   order_items: OrderItem[]
+  payment_method?: 'cod' | 'jazzcash' | 'stripe' | 'credit' | null
+  payment_status?: string
+  fulfilment_status?: string
+  payment_reference?: string | null
+  payment_needs_review?: boolean
+  payment_proofs?: { count: number }[]
 }
 
 interface FoodItem {
@@ -127,7 +133,6 @@ interface Subscription {
 
 export default function AdminDashboardPage() {
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
-  const [adminEmail, setAdminEmail] = useState('admin@camosfoods.com')
   const [adminPassword, setAdminPassword] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
 
@@ -496,7 +501,7 @@ export default function AdminDashboardPage() {
       const res = await fetch('/api/admin/subscriptions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSub),
+        body: JSON.stringify({ ...newSub, email: newSub.email || undefined, notes: newSub.notes || undefined, reason: 'Added manually from the admin dashboard' }),
       }).then((r) => r.json())
 
       if (res.data) {
@@ -522,30 +527,33 @@ export default function AdminDashboardPage() {
   }
 
   const updateSubscriptionStatus = async (id: string, newStatus: string) => {
+    const reason = window.prompt(`Reason for marking this subscription ${newStatus.toUpperCase()}? (min 5 characters, saved to the audit log)`)
+    if (!reason || reason.trim().length < 5) return toast.error('A reason of at least 5 characters is required.')
     try {
       const res = await fetch(`/api/admin/subscriptions?id=${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
-      }).then((r) => r.json())
-
-      if (res.data) {
-        toast.success(`Subscription marked as ${newStatus.toUpperCase()}`)
-        setSubscriptions((prev) => prev.map((s) => (s.id === id ? { ...s, status: newStatus as any } : s)))
-      }
+        body: JSON.stringify({ status: newStatus, reason: reason.trim() }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.data) return toast.error(json.error || 'Failed to update subscription')
+      toast.success(`Subscription marked as ${newStatus.toUpperCase()}`)
+      setSubscriptions((prev) => prev.map((s) => (s.id === id ? { ...s, status: newStatus as any } : s)))
     } catch (e) {
       toast.error('Error updating subscription')
     }
   }
 
   const deleteSubscription = async (sub: Subscription) => {
-    if (!confirm(`Delete subscription for "${sub.user_name}"?`)) return
+    if (!confirm(`Cancel subscription for "${sub.user_name}"? History is kept.`)) return
     try {
-      await fetch(`/api/admin/subscriptions?id=${sub.id}`, { method: 'DELETE' })
-      toast.success(`Deleted subscription for ${sub.user_name}`)
-      setSubscriptions((prev) => prev.filter((s) => s.id !== sub.id))
+      const res = await fetch(`/api/admin/subscriptions?id=${sub.id}`, { method: 'DELETE' })
+      const json = await res.json()
+      if (!res.ok) return toast.error(json.error || 'Failed to cancel subscription')
+      toast.success(`Cancelled subscription for ${sub.user_name}`)
+      setSubscriptions((prev) => prev.map((s) => (s.id === sub.id ? { ...s, status: 'cancelled' as any } : s)))
     } catch {
-      toast.error('Failed to delete subscription')
+      toast.error('Failed to cancel subscription')
     }
   }
 
@@ -569,68 +577,78 @@ export default function AdminDashboardPage() {
     }
   }
 
-  // Reset All Order Amounts / Revenue to PKR 0 in Supabase
-  const resetAllRevenueAmounts = async () => {
-    if (!confirm('Are you sure you want to reset all revenue & order amounts in Admin to PKR 0?')) return
-    try {
-      const res = await fetch('/api/admin/orders?action=reset_amounts', {
-        method: 'DELETE',
-      }).then((r) => r.json())
+  // ---- Payment actions (all authorised + audited on the server; no bulk delete / reset exists) ----
+  const stepUpMfa = async (): Promise<boolean> => {
+    const code = window.prompt('Security check: enter the 6-digit code from your authenticator app')
+    if (!code) return false
+    const supabase = createBrowserSupabase()
+    const { data: factors } = await supabase.auth.mfa.listFactors()
+    const factor = factors?.totp?.find((f) => f.status === 'verified')
+    if (!factor) return false
+    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.trim() })
+    return !error
+  }
 
-      if (res.message) {
-        toast.success('All revenue and order amounts have been reset to PKR 0!')
-        setOrders((prev) =>
-          prev.map((o) => ({
-            ...o,
-            subtotal: 0,
-            discount_amount: 0,
-            total: 0,
-            order_items: (o.order_items || []).map((it) => ({ ...it, price_at_order: 0 })),
-          }))
-        )
-      } else {
-        toast.error(res.error || 'Failed to reset amounts')
+  const callPayment = async (orderId: string, body: Record<string, unknown>) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`/api/admin/orders/${orderId}/payment`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        const json = await res.json()
+        if (res.ok) {
+          toast.success(json.message || 'Done')
+          loadOrders()
+          return
+        }
+        if (json.code === 'step_up_required' && attempt === 0 && (await stepUpMfa())) continue
+        toast.error(json.error || 'Action failed')
+        return
+      } catch {
+        toast.error('Action failed')
+        return
       }
-    } catch {
-      toast.error('Error resetting amounts')
     }
   }
 
-  // Clear All Order History from Supabase
-  const clearAllOrderHistory = async () => {
-    if (!confirm('Are you sure you want to permanently clear ALL order history from the Admin Dashboard and Supabase?')) return
-    try {
-      const res = await fetch('/api/admin/orders?action=clear_all', {
-        method: 'DELETE',
-      }).then((r) => r.json())
-
-      if (res.message) {
-        toast.success('All order history cleared!')
-        setOrders([])
-      } else {
-        toast.error(res.error || 'Failed to clear order history')
-      }
-    } catch {
-      toast.error('Error clearing order history')
+  const verifyPayment = async (o: Order) => {
+    let received: number | undefined
+    if (o.payment_method === 'jazzcash') {
+      const input = window.prompt(`Enter the amount you actually received in JazzCash for this order (order total: PKR ${o.total}).`, String(o.total))
+      if (input === null) return
+      received = Number(input)
+      if (!Number.isFinite(received) || received < 0) return toast.error('Enter a valid amount.')
+    } else if (!confirm(`Confirm you collected PKR ${o.total} for this order?`)) {
+      return
     }
+    await callPayment(o.id, { action: 'verify', ...(received !== undefined ? { received_amount: received } : {}) })
   }
 
-  // Delete a Single Order
-  const deleteSingleOrder = async (orderId: string) => {
-    if (!confirm(`Delete Order #${orderId.slice(0, 8)}?`)) return
-    try {
-      const res = await fetch(`/api/admin/orders?id=${orderId}`, {
-        method: 'DELETE',
-      }).then((r) => r.json())
+  const rejectPayment = async (o: Order) => {
+    const reason = window.prompt('Reason for rejecting this payment (shown in the audit log, min 5 characters)')
+    if (!reason || reason.trim().length < 5) return toast.error('A reason of at least 5 characters is required.')
+    await callPayment(o.id, { action: 'reject', reason: reason.trim() })
+  }
 
-      if (res.message) {
-        toast.success(`Deleted Order #${orderId.slice(0, 8)}`)
-        setOrders((prev) => prev.filter((o) => o.id !== orderId))
-      } else {
-        toast.error(res.error || 'Failed to delete order')
-      }
+  const refundOrder = async (o: Order) => {
+    const reason = window.prompt('Reason for refunding this order (audit log, min 5 characters)')
+    if (!reason || reason.trim().length < 5) return toast.error('A reason of at least 5 characters is required.')
+    if (!confirm(`Refund order #${o.id.slice(0, 8)}? Rewards and credit will be adjusted. You must return the cash yourself.`)) return
+    await callPayment(o.id, { action: 'refund', reason: reason.trim() })
+  }
+
+  const viewProof = async (orderId: string) => {
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/payment`)
+      const json = await res.json()
+      if (!res.ok) return toast.error(json.error || 'Could not load proof')
+      const first = json.data?.proofs?.find((p: any) => p.url)
+      if (!first) return toast.error('No payment proof has been uploaded yet.')
+      window.open(first.url, '_blank', 'noopener,noreferrer') // signed URL, expires in 60 seconds
     } catch {
-      toast.error('Error deleting order')
+      toast.error('Could not load proof')
     }
   }
 
@@ -951,14 +969,6 @@ export default function AdminDashboardPage() {
                 <div style={{ color: '#C7230F' }} className="font-serif font-black text-xl">PKR {totalRevenue.toLocaleString()}</div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={resetAllRevenueAmounts}
-              title="Reset all revenue & order amounts to PKR 0"
-              className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#C7230F] border border-[#C7230F]/30 font-black text-[10px] uppercase tracking-wider cursor-pointer shrink-0 transition-colors"
-            >
-              Reset PKR 0
-            </button>
           </div>
 
           <div style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(199,35,15,0.25)' }} className="p-5 rounded-3xl border-2 shadow-xs flex items-center justify-between gap-3">
@@ -971,14 +981,6 @@ export default function AdminDashboardPage() {
                 <div style={{ color: '#C7230F' }} className="font-serif font-black text-xl">{orders.length}</div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={clearAllOrderHistory}
-              title="Clear all order history"
-              className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#C7230F] border border-[#C7230F]/30 font-black text-[10px] uppercase tracking-wider cursor-pointer shrink-0 transition-colors"
-            >
-              Clear All
-            </button>
           </div>
 
           <div style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(199,35,15,0.25)' }} className="p-5 rounded-3xl border-2 shadow-xs flex items-center gap-4">
@@ -1050,24 +1052,6 @@ export default function AdminDashboardPage() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={resetAllRevenueAmounts}
-                  className="px-4 py-2 rounded-xl bg-white hover:bg-red-50 text-[#C7230F] border-2 border-[#C7230F]/30 font-black text-xs uppercase tracking-wider cursor-pointer flex items-center gap-1.5 transition-colors"
-                >
-                  <DollarSign size={14} />
-                  <span>Reset All Amounts to 0</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={clearAllOrderHistory}
-                  className="px-4 py-2 rounded-xl bg-[#C7230F] hover:bg-[#A31C0C] text-[#FFFFEF] border-none font-black text-xs uppercase tracking-wider cursor-pointer flex items-center gap-1.5 shadow-sm transition-colors"
-                >
-                  <Trash2 size={14} />
-                  <span>Clear All Order History</span>
-                </button>
-              </div>
             </div>
 
             {loadingOrders ? (
@@ -1178,16 +1162,48 @@ export default function AdminDashboardPage() {
                       </div>
                     </div>
 
-                    {/* Quick Status Change & Delete Buttons */}
+                    {/* Payment is tracked separately from fulfilment */}
+                    <div style={{ backgroundColor: '#FFFFEF', borderColor: 'rgba(199,35,15,0.15)' }} className="p-4 rounded-2xl border mb-4">
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <span style={{ color: '#C7230F' }} className="font-black text-xs uppercase tracking-wider">Payment</span>
+                        <span style={{ backgroundColor: '#C7230F', color: '#FFFFEF' }} className="px-2.5 py-0.5 rounded-md font-black text-[10px] uppercase">
+                          {o.payment_method || 'legacy'} • {o.payment_status || 'pending'}
+                        </span>
+                        {o.payment_needs_review && (
+                          <span className="px-2.5 py-0.5 rounded-md font-black text-[10px] uppercase bg-amber-100 text-amber-800 border border-amber-300">
+                            Needs review (legacy order)
+                          </span>
+                        )}
+                        {o.payment_reference && (
+                          <span style={{ color: '#C7230F' }} className="text-xs font-mono font-black">TID: {o.payment_reference}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {o.payment_method === 'jazzcash' && (
+                          <button type="button" onClick={() => viewProof(o.id)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-white text-[#C7230F] border-[#C7230F]">
+                            View proof ({o.payment_proofs?.[0]?.count ?? 0})
+                          </button>
+                        )}
+                        {o.payment_method !== 'stripe' && !['verified', 'refunded', 'cancelled', 'rejected', 'failed'].includes(o.payment_status || '') && (
+                          <>
+                            <button type="button" onClick={() => verifyPayment(o)} className="px-3 py-1.5 rounded-xl border-none font-black text-[11px] uppercase tracking-wider cursor-pointer bg-emerald-700 text-white">
+                              Verify payment
+                            </button>
+                            <button type="button" onClick={() => rejectPayment(o)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-red-50 text-red-700 border-red-200">
+                              Reject
+                            </button>
+                          </>
+                        )}
+                        {o.payment_status === 'verified' && (
+                          <button type="button" onClick={() => refundOrder(o)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-red-50 text-red-700 border-red-200">
+                            Refund
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Fulfilment status */}
                     <div className="pt-4 border-t border-[#C7230F]/15 flex flex-wrap gap-2 items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => deleteSingleOrder(o.id)}
-                        className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-black text-[11px] uppercase tracking-wider cursor-pointer flex items-center gap-1.5 transition-colors"
-                      >
-                        <Trash2 size={13} />
-                        <span>Delete Order</span>
-                      </button>
 
                       <div className="flex flex-wrap gap-2 items-center">
                         <span style={{ color: '#C7230F' }} className="text-xs font-black uppercase tracking-wider mr-1">Update Status:</span>

@@ -390,3 +390,16 @@ export function getDishAvailability(
     badgeLabel: scheduledDay ? `Cooked on ${scheduledDay}` : 'Not Available',
   }
 }
+
+/**
+ * Calendar date (YYYY-MM-DD) in the restaurant's timezone (Asia/Karachi).
+ * Use this instead of new Date().toISOString().split('T')[0], which is the UTC date.
+ */
+export function getPakistanDateString(at: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Karachi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(at)
+}

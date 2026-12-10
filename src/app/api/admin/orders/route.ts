@@ -1,110 +1,74 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isAdmin, adminUnauthorized } from '@/lib/adminAuth'
+import { requireAdmin } from '@/lib/security/admin'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
+import { writeAudit } from '@/lib/security/audit'
+import { fulfilmentSchema } from '@/lib/validation'
+
+const ORDER_COLUMNS = `
+  id, created_at, subtotal, discount_amount, coupon_discount, deal_discount, credit_applied, total,
+  status, fulfilment_status, payment_status, payment_method, payment_reference, payment_needs_review,
+  delivery_address, notes, customer_id,
+  customers(name, email, phone),
+  order_items(id, quantity, price_at_order, name_at_order, food_items(name)),
+  payment_proofs(count)`
+
+const FILTERABLE = ['pending', 'confirmed', 'preparing', 'delivered', 'cancelled'] // legacy-compatible status filter
 
 export async function GET(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
-  const { searchParams } = new URL(request.url)
-  const status = searchParams.get('status')
-
-  let query = supabase
-    .from('orders')
-    .select('*, customers(name, email, phone), order_items(*, food_items(name))')
-    .order('created_at', { ascending: false })
-
-  if (status) query = query.eq('status', status)
-
-  const { data, error } = await query
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  return NextResponse.json({ data: data || [] })
-}
-
-export async function PATCH(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
-  const { searchParams } = new URL(request.url)
-  const id = searchParams.get('id')
-  if (!id) return NextResponse.json({ error: 'Order ID required' }, { status: 400 })
-
-  const { status } = await request.json()
-
-  let { data, error } = await supabase
-    .from('orders')
-    .update({ status })
-    .eq('id', id)
-    .select()
-    .single()
-
-  if (error) {
-    if (status === 'confirmed' && (error.message?.includes('violates check constraint') || error.message?.includes('constraint'))) {
-      const retry = await supabase
-        .from('orders')
-        .update({ status: 'paid' })
-        .eq('id', id)
-        .select()
-        .single()
-
-      if (!retry.error) {
-        return NextResponse.json({ data: retry.data, message: 'Order status confirmed (recorded as paid)' })
-      }
-    }
-    return NextResponse.json({ error: error.message }, { status: 400 })
-  }
-  return NextResponse.json({ data, message: `Order status updated to ${status}` })
-}
-
-export async function DELETE(request: NextRequest) {
-  if (!(await isAdmin(request))) return adminUnauthorized()
-  const supabase = await createServiceClient()
-
-  const { searchParams } = new URL(request.url)
-  const action = searchParams.get('action')
-  const id = searchParams.get('id')
-
+  const auth = await requireAdmin(request, { minRole: 'staff' })
+  if (!auth.ok) return auth.response
   try {
-    if (action === 'reset_amounts') {
-      await supabase
-        .from('order_items')
-        .update({ price_at_order: 0 })
-        .neq('id', '00000000-0000-0000-0000-000000000000')
+    const { searchParams } = request.nextUrl
+    const status = searchParams.get('status')
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1)
+    const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('pageSize') || '50', 10) || 50))
+    if (status && !FILTERABLE.includes(status)) return apiError('Invalid status filter.', 400)
 
-      const { error } = await supabase
-        .from('orders')
-        .update({ subtotal: 0, discount_amount: 0, total: 0 })
-        .neq('id', '00000000-0000-0000-0000-000000000000')
+    const service = await createServiceClient()
+    let query = service
+      .from('orders')
+      .select(ORDER_COLUMNS, { count: 'exact' })
+      .is('archived_at', null)
+      .order('created_at', { ascending: false })
+      .range((page - 1) * pageSize, page * pageSize - 1)
+    if (status) query = query.eq('status', status)
 
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-      return NextResponse.json({ message: 'All order amounts and revenue reset to PKR 0' })
-    }
-
-    if (action === 'clear_all') {
-      await supabase
-        .from('order_items')
-        .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000')
-
-      const { error } = await supabase
-        .from('orders')
-        .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000')
-
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-      return NextResponse.json({ message: 'All order history cleared from Supabase' })
-    }
-
-    if (id) {
-      await supabase.from('order_items').delete().eq('order_id', id)
-      const { error } = await supabase.from('orders').delete().eq('id', id)
-      if (error) return NextResponse.json({ error: error.message }, { status: 400 })
-      return NextResponse.json({ message: 'Order deleted' })
-    }
-
-    return NextResponse.json({ error: 'Missing action or order id' }, { status: 400 })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Internal server error' }, { status: 500 })
+    const { data, error, count } = await query
+    if (error) return mapDbError(error)
+    return jsonNoStore({ data: data || [], meta: { page, pageSize, total: count ?? 0 } })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:orders:list')
   }
 }
+
+/** Fulfilment status only. Payment status can never be changed here (see /payment). */
+export async function PATCH(request: NextRequest) {
+  const auth = await requireAdmin(request, { minRole: 'staff' })
+  if (!auth.ok) return auth.response
+  try {
+    const id = request.nextUrl.searchParams.get('id')
+    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return apiError('Order ID required.', 400)
+
+    const parsed = fulfilmentSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return apiError('Invalid status.', 400)
+
+    const service = await createServiceClient()
+    const { data: before } = await service.from('orders').select('fulfilment_status, payment_status').eq('id', id).maybeSingle()
+    if (!before) return apiError('Order not found.', 404)
+
+    const { data, error } = await service.rpc('set_fulfilment_status', { p_order: id, p_to: parsed.data.status, p_actor: auth.ctx.userId })
+    if (error) return mapDbError(error)
+
+    await writeAudit({
+      actorId: auth.ctx.userId, action: 'order.fulfilment_changed', resourceType: 'order', resourceId: id,
+      before: { fulfilment_status: before.fulfilment_status }, after: { requested: parsed.data.status },
+    })
+    return jsonNoStore({ data: { id, status: parsed.data.status, result: data }, message: `Order status updated to ${parsed.data.status}` })
+  } catch (err) {
+    return handleUnexpected(err, 'admin:orders:update')
+  }
+}
+
+// No DELETE and no bulk "reset amounts" / "clear history" operations exist on purpose:
+// financial records are preserved. Corrections are made through refund / ledger adjustments.

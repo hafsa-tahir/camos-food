@@ -7,7 +7,20 @@ import { formatPrice } from '@/lib/utils'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
+import { useCartStore } from '@/store/cartStore'
+import { useFavoritesStore } from '@/store/favoritesStore'
 
+const PAYMENT_LABELS: Record<string, string> = {
+  pending: 'Payment pending',
+  proof_submitted: 'Payment proof received',
+  under_review: 'Payment under review',
+  verified: 'Payment verified',
+  failed: 'Payment failed',
+  rejected: 'Payment rejected',
+  cancelled: 'Cancelled',
+  refunded: 'Refunded',
+  partially_refunded: 'Partially refunded',
+}
 const STATUS_CONFIG: Record<string, { icon: any; color: string; bg: string; label: string }> = {
   pending: { icon: Clock, color: '#C7230F', bg: '#FFFFEF', label: 'Pending' },
   paid: { icon: CheckCircle, color: '#C7230F', bg: '#FFFFEF', label: 'Paid' },
@@ -97,6 +110,9 @@ export default function AccountOrdersPage() {
   const handleSignOut = async () => {
     const supabase = createClient()
     await supabase.auth.signOut()
+    // Shared-device safety: another customer must never inherit this account's cart / favourites.
+    useCartStore.getState().clearCart()
+    useFavoritesStore.getState().clearFavorites()
     setUser(null)
     toast.success('Signed out successfully')
     window.location.reload()
@@ -414,6 +430,9 @@ export default function AccountOrdersPage() {
                               month: 'short',
                               year: 'numeric',
                             })}
+                            {(order as any).payment_status && (
+                              <span className="ml-2 uppercase tracking-wider">• {PAYMENT_LABELS[(order as any).payment_status] || (order as any).payment_status}</span>
+                            )}
                           </div>
                         </div>
 
