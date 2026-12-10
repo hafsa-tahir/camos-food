@@ -106,3 +106,4 @@ describe('static security regression guards', () => {
     assert.doesNotMatch(strip(sql.replace(/--.*$/gm, '')), /FOR ALL USING \(TRUE\)/i)
   })
 })
+

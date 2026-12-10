@@ -163,3 +163,4 @@ describe('timezone + admin-configured availability', () => {
     assert.equal(getDishAvailability({ id: 'b', name: 'Cheese Omelet', category: 'breakfast' }, 'Wednesday').isAvailableToday, true)
   })
 })
+

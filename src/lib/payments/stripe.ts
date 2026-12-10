@@ -18,3 +18,4 @@ export function stripeWebhookSecret(): string | null {
   const secret = process.env.STRIPE_WEBHOOK_SECRET
   return secret && secret.startsWith('whsec_') && !secret.includes('your_stripe') ? secret : null
 }
+

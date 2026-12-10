@@ -38,3 +38,4 @@ export async function writeAudit(entry: AuditEntry): Promise<void> {
     console.error('[audit] unavailable:', err instanceof Error ? err.message : 'unknown')
   }
 }
+

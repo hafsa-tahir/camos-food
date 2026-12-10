@@ -68,3 +68,4 @@ export function handleUnexpected(err: unknown, context: string) {
   console.error(`[unexpected:${context}]`, err instanceof Error ? err.message : 'unknown error')
   return apiError('Something went wrong. Please try again.', 500)
 }
+

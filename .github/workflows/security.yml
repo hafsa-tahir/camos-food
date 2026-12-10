@@ -1,0 +1,48 @@
+name: security-and-quality
+
+on:
+  push:
+    branches: [security/hardening, main]
+  pull_request:
+
+# Least privilege: the workflow can only read the repository. No secrets, no deploy.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # NOTE: first-party actions are pinned to a major tag. For stricter supply-chain hardening, replace the tags
+      # with full commit SHAs (e.g. via Dependabot / `pin-github-action`).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # full history so the secret scan covers old commits
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit + static security guards
+        run: npm run test:unit
+      - name: Database security + financial tests (PGlite, no external database)
+        run: npm run test:db
+      - name: Secret scan (tracked files + history; values never printed)
+        run: node scripts/secret-scan.mjs
+      - name: Production build (placeholder public env only; no real credentials)
+        run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key-not-real
+          NEXT_PUBLIC_APP_URL: https://ci.example.com
+      - name: Dependency audit (production deps; fails on high/critical)
+        run: npm audit --omit=dev --audit-level=high
+

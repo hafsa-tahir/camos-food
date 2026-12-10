@@ -83,3 +83,4 @@ NOTIFY pgrst, 'reload schema';
 `
 writeFileSync(new URL('../supabase/migrations/006_catalog_seed.sql', import.meta.url), sql)
 console.log(`Generated ${rows.length} catalog rows (${dishes.length} dishes + ${plans.length} plans).`)
+

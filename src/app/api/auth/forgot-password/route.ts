@@ -32,3 +32,4 @@ export async function POST(request: NextRequest) {
     return handleUnexpected(err, 'forgot-password')
   }
 }
+

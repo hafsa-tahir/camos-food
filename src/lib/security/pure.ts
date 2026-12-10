@@ -31,3 +31,4 @@ export function safeNextPath(next: string | null | undefined, fallback = '/order
   const path = next.split('?')[0]
   return allowed.includes(path) ? next : fallback
 }
+

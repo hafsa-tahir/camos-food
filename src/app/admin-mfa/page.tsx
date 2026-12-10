@@ -14,3 +14,4 @@ export default async function AdminMfaPage() {
   if (check.status !== 'mfa_required') notFound()
   return <AdminMfaForm needsEnrollment={check.needsEnrollment} />
 }
+

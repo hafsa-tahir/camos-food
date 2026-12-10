@@ -29,3 +29,4 @@ export async function GET(request: NextRequest) {
   }
   return NextResponse.redirect(`${base}/login?error=link_invalid`)
 }
+

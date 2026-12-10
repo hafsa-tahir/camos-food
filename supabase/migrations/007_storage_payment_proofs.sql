@@ -20,3 +20,4 @@ SET public = FALSE,
 -- Verify (should return public = false and zero policies mentioning this bucket):
 --   SELECT id, public FROM storage.buckets WHERE id = 'payment-proofs';
 --   SELECT policyname, qual FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects';
+

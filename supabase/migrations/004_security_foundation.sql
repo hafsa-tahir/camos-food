@@ -345,3 +345,4 @@ SELECT public._add_constraint_if_missing('public.diet_profiles','diet_weight_ran
 SELECT public._add_constraint_if_missing('public.diet_profiles','diet_height_range',          'CHECK (height_cm IS NULL OR (height_cm BETWEEN 80 AND 260))');
 
 NOTIFY pgrst, 'reload schema';
+

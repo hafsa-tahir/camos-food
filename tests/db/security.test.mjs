@@ -421,3 +421,4 @@ describe('G. Database rate limiting', () => {
     await assert.rejects(db.query("SELECT * FROM public.rate_limit_hit('k', 0, 60)"), /invalid/)
   })
 })
+

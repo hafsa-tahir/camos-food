@@ -69,6 +69,14 @@ export async function POST(request: NextRequest) {
       { onConflict: 'id', ignoreDuplicates: true }
     )
     if (upsertError) {
+      if (upsertError.code === '23505') {
+        // A legacy profile already owns this e-mail under a different auth id. Never auto-merge or
+        // re-point accounts (that is how takeovers happen): flag it for manual, verified resolution.
+        console.error('[login] profile e-mail already belongs to a different auth id; needs manual review')
+        return apiError('We found a problem with your account record. Please contact support so we can fix it safely.', 409, {
+          code: 'account_needs_review',
+        })
+      }
       console.error('[login] profile init failed:', upsertError.code)
       return apiError('Could not load your account. Please try again.', 500)
     }

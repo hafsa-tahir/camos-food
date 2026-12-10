@@ -35,3 +35,4 @@ export async function priceCart(service: SupabaseClient, lines: CartLine[]): Pro
   }
   return subtotal / 100
 }
+

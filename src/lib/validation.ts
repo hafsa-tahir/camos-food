@@ -105,8 +105,18 @@ const dealBase = z.object({
   is_active: z.boolean().optional(),
 })
 
+interface DealShape {
+  discount_type?: string
+  discount_value?: number
+  applies_to?: string
+  item_id?: string | null
+  category?: string | null
+  starts_at?: string
+  ends_at?: string | null
+}
+
 function dealRules<T extends z.ZodTypeAny>(schema: T) {
-  return schema.superRefine((v: any, ctx) => {
+  return schema.superRefine((v: DealShape, ctx) => {
     if (v.discount_type === 'percentage' && v.discount_value !== undefined && v.discount_value > 100) {
       ctx.addIssue({ code: 'custom', message: 'A percentage discount cannot exceed 100%.' })
     }

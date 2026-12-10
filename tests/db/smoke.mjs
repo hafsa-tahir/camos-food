@@ -8,3 +8,4 @@ try {
   console.error('MIGRATION FAILED:', e.message, e.position ? `(pos ${e.position})` : '')
   process.exit(1)
 }
+

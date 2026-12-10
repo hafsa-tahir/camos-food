@@ -60,3 +60,4 @@ export function isRequestOriginAllowed(input: OriginCheckInput): boolean {
   }
   return allowed.has(requestOrigin)
 }
+

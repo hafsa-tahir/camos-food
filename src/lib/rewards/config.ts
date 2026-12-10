@@ -35,3 +35,4 @@ export function rewardConfigForDb() {
     owner_reward_percent: REWARD_CONFIG.ownerRewardPercentOfSubtotal,
   }
 }
+

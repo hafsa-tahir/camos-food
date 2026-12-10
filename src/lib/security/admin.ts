@@ -120,8 +120,12 @@ export async function requireAdmin(request: NextRequest | Request, options: Requ
 async function hasRecentMfa(): Promise<boolean> {
   try {
     const supabase = await createClient()
-    const { data } = await (supabase.auth as any).getClaims()
-    const amr: Array<{ method: string; timestamp: number }> = data?.claims?.amr || []
+    // getClaims() exposes the verified JWT claims incl. the authentication-methods (amr) history.
+    const auth = supabase.auth as unknown as {
+      getClaims: () => Promise<{ data: { claims?: { amr?: Array<{ method: string; timestamp: number }> } } | null }>
+    }
+    const { data } = await auth.getClaims()
+    const amr = data?.claims?.amr || []
     const totp = amr.filter((a) => a.method === 'totp').map((a) => a.timestamp)
     if (totp.length === 0) return false
     const latest = Math.max(...totp)
