@@ -26,11 +26,16 @@ describe('static security regression guards', () => {
     }
   })
 
-  test('no source file authorises anyone from a shared secret, header, cookie or e-mail list', () => {
+  test('no source file authorises anyone from a legacy header/raw cookie/hardcoded email, and ADMIN_* env vars stay inside server-only adminSession.ts', () => {
     for (const f of src) {
       const code = strip(read(f))
-      for (const banned of ['x-admin-key', "cookieStore.get('admin_key')", 'camosfoodapp@', 'admin@camosfoods.com', "process.env.ADMIN_SECRET_KEY", 'process.env.ADMIN_EMAIL']) {
+      for (const banned of ['x-admin-key', "cookieStore.get('admin_key')", 'camosfoodapp@', 'admin@camosfoods.com', 'NEXT_PUBLIC_ADMIN_']) {
         assert.equal(code.includes(banned), false, `${f} must not contain "${banned}"`)
+      }
+      if (f !== 'src/lib/security/adminSession.ts') {
+        for (const banned of ['process.env.ADMIN_SECRET_KEY', 'process.env.ADMIN_EMAIL']) {
+          assert.equal(code.includes(banned), false, `${f} must not read "${banned}" directly`)
+        }
       }
     }
   })
@@ -69,7 +74,7 @@ describe('static security regression guards', () => {
   })
 
   test('privileged modules are marked server-only', () => {
-    for (const f of ['src/lib/supabase/server.ts', 'src/lib/security/admin.ts', 'src/lib/security/audit.ts', 'src/lib/security/rateLimit.ts', 'src/lib/security/errors.ts', 'src/lib/payments/stripe.ts', 'src/lib/catalog.ts']) {
+    for (const f of ['src/lib/supabase/server.ts', 'src/lib/security/admin.ts', 'src/lib/security/adminSession.ts', 'src/lib/security/audit.ts', 'src/lib/security/rateLimit.ts', 'src/lib/security/errors.ts', 'src/lib/payments/stripe.ts', 'src/lib/catalog.ts']) {
       assert.match(read(f), /import 'server-only'/, f)
     }
   })

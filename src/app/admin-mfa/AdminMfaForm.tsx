@@ -1,54 +1,37 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
-import { createClient } from '@/lib/supabase/client'
 
 /**
- * TOTP enrolment / verification using Supabase Auth MFA (free, built in).
- * After a successful verification the session is upgraded to AAL2 and the server re-checks it
- * on every /admin request and every /api/admin call.
+ * Simple server-verified administrator unlock form (email + password).
+ * Validates ADMIN_EMAIL and ADMIN_SECRET_KEY exclusively on the server and sets a signed,
+ * expiring HttpOnly session cookie tied to the verified Supabase admin user UUID.
  */
-export default function AdminMfaForm({ needsEnrollment }: { needsEnrollment: boolean }) {
-  const [factorId, setFactorId] = useState<string | null>(null)
-  const [qr, setQr] = useState<string | null>(null)
-  const [secret, setSecret] = useState<string | null>(null)
-  const [code, setCode] = useState('')
+export default function AdminMfaForm({ isReauth = false }: { isReauth?: boolean }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    const supabase = createClient()
-    ;(async () => {
-      const { data: factors } = await supabase.auth.mfa.listFactors()
-      const verified = factors?.totp?.find((f) => f.status === 'verified')
-      if (verified) {
-        setFactorId(verified.id)
-        return
-      }
-      if (!needsEnrollment) return
-      const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: `camos-admin-${Date.now()}` })
-      if (error || !data) {
-        toast.error('Could not start authenticator setup.')
-        return
-      }
-      setFactorId(data.id)
-      setQr(data.totp.qr_code)
-      setSecret(data.totp.secret)
-    })()
-  }, [needsEnrollment])
-
-  const verify = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!factorId) return
+    if (!email.trim() || !password) return
     setBusy(true)
     try {
-      const supabase = createClient()
-      const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: code.trim() })
-      if (error) {
-        toast.error('That code was not accepted. Please try again.')
+      const res = await fetch('/api/auth/admin-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(json.error || 'Invalid administrator credentials.')
         return
       }
+      toast.success(isReauth ? 'Administrator password confirmed.' : 'Admin dashboard unlocked.')
       window.location.href = '/admin'
+    } catch {
+      toast.error('Could not verify credentials. Please try again.')
     } finally {
       setBusy(false)
     }
@@ -57,40 +40,42 @@ export default function AdminMfaForm({ needsEnrollment }: { needsEnrollment: boo
   return (
     <div className="bg-[#FFFFEF] min-h-screen text-[#C7230F] pt-24 md:pt-32 pb-16 px-4 flex items-center justify-center font-sans">
       <div className="w-full max-w-md bg-white rounded-3xl p-8 border-2 border-[#C7230F]/20 shadow-md">
-        <h1 className="text-2xl font-black mb-2">Two-step verification</h1>
+        <h1 className="text-2xl font-black mb-2">
+          {isReauth ? 'Confirm Admin Password' : 'Admin Verification'}
+        </h1>
         <p className="text-sm font-bold text-[#C7230F]/70 mb-5">
-          {qr
-            ? 'Scan this QR code with an authenticator app (Google Authenticator, Authy, 1Password…), then enter the 6-digit code.'
-            : 'Enter the 6-digit code from your authenticator app.'}
+          {isReauth
+            ? 'Please re-enter your administrator email and password to confirm this sensitive financial action.'
+            : 'Enter your administrator email and password to unlock the dashboard.'}
         </p>
-        {qr && (
-          <div className="flex flex-col items-center gap-2 mb-5">
-            <img src={qr} alt="Authenticator QR code" className="w-44 h-44 bg-white" />
-            {secret && <code className="text-xs break-all text-center">{secret}</code>}
-          </div>
-        )}
-        <form onSubmit={verify} className="flex flex-col gap-4">
+        <form onSubmit={submit} className="flex flex-col gap-4">
           <input
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="[0-9]{6}"
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             required
-            placeholder="123456"
-            className="w-full p-4 rounded-2xl border-2 border-[#C7230F]/20 bg-[#FFFFEF] text-center text-lg font-black tracking-widest text-[#C7230F] outline-none focus:border-[#C7230F]"
+            placeholder="Admin email"
+            className="w-full p-4 rounded-2xl border-2 border-[#C7230F]/20 bg-[#FFFFEF] text-sm font-bold text-[#C7230F] outline-none focus:border-[#C7230F]"
+          />
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            placeholder="Admin password"
+            className="w-full p-4 rounded-2xl border-2 border-[#C7230F]/20 bg-[#FFFFEF] text-sm font-bold text-[#C7230F] outline-none focus:border-[#C7230F]"
           />
           <button
             type="submit"
-            disabled={busy || !factorId || code.length !== 6}
+            disabled={busy || !email.trim() || !password}
             className="w-full bg-[#C7230F] hover:bg-[#A31C0C] text-[#FFFFEF] font-black text-sm py-4 rounded-full border-none cursor-pointer shadow-lg transition-all uppercase tracking-wider disabled:opacity-50"
           >
-            {busy ? 'Verifying...' : 'Verify'}
+            {busy ? 'Verifying...' : isReauth ? 'Confirm & Continue' : 'Unlock Admin Dashboard'}
           </button>
         </form>
       </div>
     </div>
   )
 }
-

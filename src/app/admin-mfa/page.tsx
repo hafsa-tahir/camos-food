@@ -3,15 +3,25 @@ import { redirect, notFound } from 'next/navigation'
 import { checkAdmin } from '@/lib/security/admin'
 import AdminMfaForm from './AdminMfaForm'
 
-export const metadata: Metadata = { title: 'Verify', robots: { index: false, follow: false } }
+export const metadata: Metadata = { title: 'Admin Verification', robots: { index: false, follow: false } }
 export const dynamic = 'force-dynamic'
 
-/** Step-up page: only an authorised administrator who still needs to satisfy MFA ever sees the form. */
-export default async function AdminMfaPage() {
+/**
+ * Administrator unlock / recent-password re-verification page.
+ * Only an authenticated user who has an active row in `public.admin_users` ever sees this form.
+ */
+export default async function AdminMfaPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ reauth?: string }>
+}) {
+  const sp = await searchParams
+  const isReauth = sp?.reauth === '1'
   const check = await checkAdmin()
-  if (check.status === 'unauthenticated') redirect('/login?next=/admin')
-  if (check.status === 'ok') redirect('/admin')
-  if (check.status !== 'mfa_required') notFound()
-  return <AdminMfaForm needsEnrollment={check.needsEnrollment} />
-}
 
+  if (check.status === 'unauthenticated') redirect('/login?next=/admin')
+  if (check.status === 'ok' && !isReauth) redirect('/admin')
+  if (check.status !== 'reauth_required' && !(check.status === 'ok' && isReauth)) notFound()
+
+  return <AdminMfaForm isReauth={isReauth} />
+}

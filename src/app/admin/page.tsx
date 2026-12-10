@@ -31,7 +31,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatPrice } from '@/lib/utils'
-import { createClient as createBrowserSupabase } from '@/lib/supabase/client'
 interface OrderItem {
   id: string
   quantity: number
@@ -592,38 +591,27 @@ export default function AdminDashboardPage() {
   }
 
   // ---- Payment actions (all authorised + audited on the server; no bulk delete / reset exists) ----
-  const stepUpMfa = async (): Promise<boolean> => {
-    const code = window.prompt('Security check: enter the 6-digit code from your authenticator app')
-    if (!code) return false
-    const supabase = createBrowserSupabase()
-    const { data: factors } = await supabase.auth.mfa.listFactors()
-    const factor = factors?.totp?.find((f) => f.status === 'verified')
-    if (!factor) return false
-    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.trim() })
-    return !error
-  }
-
   const callPayment = async (orderId: string, body: Record<string, unknown>) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetch(`/api/admin/orders/${orderId}/payment`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-        const json = await res.json()
-        if (res.ok) {
-          toast.success(json.message || 'Done')
-          loadOrders()
-          return
-        }
-        if (json.code === 'step_up_required' && attempt === 0 && (await stepUpMfa())) continue
-        toast.error(json.error || 'Action failed')
-        return
-      } catch {
-        toast.error('Action failed')
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const json = await res.json()
+      if (res.ok) {
+        toast.success(json.message || 'Done')
+        loadOrders()
         return
       }
+      if (json.code === 'step_up_required' || json.code === 'admin_login_required') {
+        toast.error(json.error || 'Please re-enter your admin password to confirm this action.')
+        window.location.href = '/admin-mfa?reauth=1'
+        return
+      }
+      toast.error(json.error || 'Action failed')
+    } catch {
+      toast.error('Action failed')
     }
   }
 

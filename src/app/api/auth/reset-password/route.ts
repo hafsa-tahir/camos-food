@@ -1,10 +1,16 @@
+import { cookies } from 'next/headers'
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createClient as createSupabaseJsClient } from '@supabase/supabase-js'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
 import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
-import { adminMfaRequired } from '@/lib/security/admin'
+import {
+  ADMIN_SESSION_COOKIE,
+  verifyAdminSessionToken,
+  isRecentAdminAuth,
+  adminSessionCookieOptions,
+} from '@/lib/security/adminSession'
 import { writeAudit } from '@/lib/security/audit'
 
 const schema = z
@@ -78,12 +84,12 @@ export async function POST(request: NextRequest) {
     const isActiveAdmin = !!(adminRow && adminRow.is_active)
 
     if (!isRecovery) {
-      if (isActiveAdmin && adminMfaRequired()) {
-        const { data: aal, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-        if (aalError || !aal) return apiError('Service temporarily unavailable.', 503)
-        if (aal.currentLevel !== 'aal2') {
-          return apiError('Multi-factor authentication is required before changing an administrator password.', 401, {
-            code: 'mfa_required',
+      if (isActiveAdmin) {
+        const cookieStore = await cookies()
+        const session = verifyAdminSessionToken(cookieStore.get(ADMIN_SESSION_COOKIE)?.value, user.id)
+        if (!session || !isRecentAdminAuth(session.iat)) {
+          return apiError('Recent administrator password verification is required before changing an administrator password.', 401, {
+            code: 'step_up_required',
           })
         }
       }
@@ -126,7 +132,11 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    return jsonNoStore({ message: 'Password updated. Other sessions have been signed out.' })
+    const res = jsonNoStore({ message: 'Password updated. Other sessions have been signed out.' })
+    if (isActiveAdmin) {
+      res.cookies.set(ADMIN_SESSION_COOKIE, '', adminSessionCookieOptions(0))
+    }
+    return res
   } catch (err) {
     return handleUnexpected(err, 'reset-password')
   }

@@ -15,7 +15,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const check = await checkAdmin()
 
   if (check.status === 'unauthenticated') redirect('/login?next=/admin')
-  if (check.status === 'mfa_required') redirect('/admin-mfa')
+  if (check.status === 'reauth_required') redirect('/admin-mfa')
   if (check.status !== 'ok') notFound() // customers, suspended admins, backend errors
 
   return children
