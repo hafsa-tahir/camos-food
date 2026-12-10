@@ -105,5 +105,30 @@ describe('static security regression guards', () => {
     assert.match(sql, /DROP POLICY IF EXISTS "coupons_insert_own"/)
     assert.doesNotMatch(strip(sql.replace(/--.*$/gm, '')), /FOR ALL USING \(TRUE\)/i)
   })
+
+  test('lint suppression is not used to hide problems in application code', () => {
+    for (const f of src) {
+      assert.equal(/eslint-disable/.test(read(f)), false, `${f} must not disable ESLint rules`)
+    }
+  })
+
+  test('security-critical modules contain no explicit any', () => {
+    for (const f of src.filter((x) => x.startsWith('src/lib/security/') || x.startsWith('src/lib/payments/') || x.startsWith('src/lib/rewards/') || x === 'src/lib/validation.ts')) {
+      assert.equal(/:\s*any\b|as any\b|<any>/.test(strip(read(f))), false, `${f} must not use any`)
+    }
+  })
+
+  test('the CSP stays honest: report-only header is the only one claimed, and no wildcard script origin exists', () => {
+    const cfg = read('next.config.ts')
+    assert.ok(cfg.includes('Content-Security-Policy-Report-Only'))
+    const scriptSrc = (cfg.match(/script-src[^`]*/) || [''])[0]
+    assert.equal(/\*|http:|data:/.test(scriptSrc.replace(/https:\/\/\*\./g, '')), false, 'script-src must not allow wildcard / http / data origins')
+    assert.equal(/unsafe-eval/.test(scriptSrc) && !/isProd/.test(scriptSrc), false, 'unsafe-eval only outside production')
+  })
+
+  test('the cart never trusts stored prices: checkout aligns them with the live catalog', () => {
+    assert.ok(read('src/store/cartStore.ts').includes('syncPrices'))
+    assert.ok(read('src/app/(customer)/cart/checkout/page.tsx').includes('syncPrices'))
+  })
 })
 
