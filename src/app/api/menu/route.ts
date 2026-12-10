@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
     let query = service
       .from('food_items')
       .select(PUBLIC_COLUMNS)
-      .in('status', ['active', 'inactive']) // inactive = shown as unavailable; pending/rejected never public
+      .eq('status', 'active') // only active items are customer-facing; inactive/pending/rejected never public
       .order('sort_order', { ascending: true })
       .limit(500)
 

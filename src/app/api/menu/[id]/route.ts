@@ -14,7 +14,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     if (!uuidRe.test(id) && !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return apiError('Item not found', 404)
 
     const service = await createServiceClient()
-    const query = service.from('food_items').select(PUBLIC_COLUMNS).in('status', ['active', 'inactive'])
+    const query = service.from('food_items').select(PUBLIC_COLUMNS).eq('status', 'active')
     const { data, error } = await (uuidRe.test(id) ? query.eq('id', id) : query.eq('legacy_slug', id)).maybeSingle()
 
     if (error) return apiError('The menu is temporarily unavailable. Please try again shortly.', 503)

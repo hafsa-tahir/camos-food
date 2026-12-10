@@ -95,7 +95,7 @@ export const REAL_MENU_ITEMS: FoodItem[] = [
     id: 'camos-french-toast',
     name: 'French Toast with Chai',
     description: 'Sweet golden french toast dusted with powdered sugar, topped with fresh strawberries and banana slices, drizzled with maple syrup. Served with a hot cup of desi chai.',
-    price: 250,
+    price: 550,
     calories: 380,
     protein_g: 10,
     carbs_g: 52,

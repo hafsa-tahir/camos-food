@@ -6,7 +6,7 @@
 -- Idempotent and non-destructive:
 --   * existing rows keep their current price/description/status (admin edits win)
 --   * existing rows only gain a stable legacy_slug (matched by exact case-insensitive name)
---   * missing rows are inserted with the current in-code values
+--   * missing rows are inserted with status = 'inactive' so they stay hidden from customers until an admin activates them
 -- Requires 005_financial_core.sql (legacy_slug column).
 -- ============================================================
 
@@ -55,14 +55,14 @@ WHERE f.id = pick.id
 
 INSERT INTO public.food_items
   (legacy_slug, name, description, price, calories, protein_g, carbs_g, fat_g, tags, image_url, category, status, is_featured, sort_order)
-SELECT v.slug, v.name, v.description, v.price, v.calories, v.protein, v.carbs, v.fat, v.tags, v.image, v.category, 'active', v.featured, v.sort
+SELECT v.slug, v.name, v.description, v.price, v.calories, v.protein, v.carbs, v.fat, v.tags, v.image, v.category, 'inactive', v.featured, v.sort
 FROM (VALUES
     ('camos-chicken-pulao', 'Chicken Pulao', 'Aromatic basmati rice cooked with succulent bone-in chicken leg pieces, fragrant whole garam masala, and caramelized onions. Served with fresh mint raita & salad.', 550, 620, 38, 74, 18, ARRAY['Rich Flavors','Homemade Goodness','halal','bestseller','high-protein','pakistani']::text[], '/items/chicken-pulao.jpg', 'rice', true, 1),
     ('camos-chicken-chilli-dry', 'Chicken Chilli Dry with Rice', 'Crispy wok-tossed boneless chicken bites glazed in a spicy savory chilli-garlic sauce with bell peppers, green chillies, and scallions, paired with fragrant steamed rice.', 650, 580, 44, 66, 14, ARRAY['Spicy & Savory','Chef''s Special','High Protein','halal','popular']::text[], '/items/chicken-chilli-dry.jpg', 'bowl', true, 2),
     ('camos-creamy-chicken-pasta', 'Creamy Chicken Pasta', 'Al dente penne pasta tossed in a luxurious homemade garlic parmesan alfredo cream sauce, topped with seasoned grilled chicken strips and fresh parsley.', 650, 690, 36, 70, 26, ARRAY['Creamy Tasty','Always a Good Idea','Homemade Goodness','halal','italian','popular']::text[], '/items/creamy-chicken-pasta.jpg', 'pasta', true, 3),
     ('camos-chicken-tacos', 'Chicken Tacos', 'Three soft flour tortillas loaded with tender grilled chicken, fresh lettuce, diced tomatoes, red onions, cilantro, and drizzled with our signature creamy sauce. Served with lime wedges.', 800, 540, 42, 48, 16, ARRAY['Fresh & Juicy','Flavourful','halal','high-protein','popular']::text[], '/items/chicken-tacos.jpg', 'tacos', true, 4),
     ('camos-cheese-omelet', 'Cheese Omelet with Chai & Bread', 'Fluffy golden cheese omelet loaded with melted cheddar, garnished with fresh herbs. Served with two slices of crispy buttered toast and a hot cup of desi chai.', 450, 420, 24, 32, 22, ARRAY['Fresh Breakfast','Good Vibes','Simple Food','halal','bestseller','pakistani']::text[], '/items/cheese-omelet.jpg', 'breakfast', true, 5),
-    ('camos-french-toast', 'French Toast with Chai', 'Sweet golden french toast dusted with powdered sugar, topped with fresh strawberries and banana slices, drizzled with maple syrup. Served with a hot cup of desi chai.', 250, 380, 10, 52, 14, ARRAY['Sweet Start','Delicious & Satisfying','halal','popular','budget-friendly']::text[], '/items/french-toast.jpg', 'breakfast', true, 6),
+    ('camos-french-toast', 'French Toast with Chai', 'Sweet golden french toast dusted with powdered sugar, topped with fresh strawberries and banana slices, drizzled with maple syrup. Served with a hot cup of desi chai.', 550, 380, 10, 52, 14, ARRAY['Sweet Start','Delicious & Satisfying','halal','popular','budget-friendly']::text[], '/items/french-toast.jpg', 'breakfast', true, 6),
     ('camos-paratha-chai', 'Paratha Chai', 'Hot flaky layered parathas cooked on tawa with butter, served with fresh green chutney and a steaming glass of desi chai. Simple food, big comfort.', 250, 350, 8, 46, 16, ARRAY['Simple Food','Big Comfort','Homemade Goodness','halal','pakistani','budget-friendly']::text[], '/items/paratha-chai.jpg', 'breakfast', true, 7),
     ('camos-paratha-anda-chai', 'Paratha Anda Chai', 'Hot flaky layered parathas served with spiced scrambled eggs (anda) cooked with tomatoes, green chillies and onions, green chutney, and a steaming glass of desi chai.', 450, 520, 22, 48, 24, ARRAY['Homemade Goodness','Simple Food','Big Comfort','halal','pakistani','high-protein']::text[], '/items/paratha-anda-chai.jpg', 'breakfast', true, 8),
     ('camos-pancakes-chai', 'Pancakes with Chai', 'Fluffy stacked pancakes with your choice of chocolate or blueberry topping, garnished with banana slices and chocolate chunks. Served with a hot cup of desi chai.', 300, 440, 10, 62, 18, ARRAY['Sweet & Fluffy','Good Food Good Mood','halal','popular','dessert']::text[], '/items/pancakes-chai.jpg', 'breakfast', true, 9),

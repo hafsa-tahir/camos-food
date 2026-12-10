@@ -35,7 +35,6 @@ import {
   getPakistanFormattedDate,
   DayOfWeek,
 } from '@/lib/schedule'
-import { REAL_MENU_ITEMS, WINTER_PLAN_DISHES, enrichFoodItem } from '@/lib/menuData'
 import { useCartStore } from '@/store/cartStore'
 import { formatPrice } from '@/lib/utils'
 import { useClientValue } from '@/lib/useClientValue'
@@ -61,15 +60,10 @@ export default function HomepageClient() {
         if (data?.items && Array.isArray(data.items)) {
           setAllMenu(data.items)
 
-          // Combine API items with Winter Plan daily dishes so today's winter special can also be included
-          const existingNames = new Set(data.items.map((i: FoodItem) => i.name.toLowerCase()))
-          const winterExtras = WINTER_PLAN_DISHES.filter((w) => !existingNames.has(w.name.toLowerCase())).map(enrichFoodItem)
-          const combined = [...data.items, ...winterExtras]
-
-          // Strictly filter to ONLY items available today (Today's Deals Dishes, Everyday Soup, and Everyday Breakfast)
-          const availableToday = combined.filter((i: FoodItem) => {
+          // Strictly use authoritative active items from /api/menu (never resurrect inactive DB items from static arrays)
+          const availableToday = data.items.filter((i: FoodItem) => {
             const avail = getDishAvailability(i, currentDay)
-            return avail.isAvailableToday && i.status !== 'inactive'
+            return avail.isAvailableToday && i.status === 'active'
           })
 
           // Prioritize Today's Rotating Deal Specials + Chicken Corn Soup + Popular Breakfast items
@@ -106,11 +100,10 @@ export default function HomepageClient() {
   const todayPlan = WEEKLY_SCHEDULE[todayDay]
 
   const resolveItem = (id: string, name: string) => {
-    const fromApi = allMenu.find((i) => i.id === id || i.name.toLowerCase() === name.toLowerCase())
-    if (fromApi) return fromApi
-    const allLocal = [...REAL_MENU_ITEMS, ...WINTER_PLAN_DISHES]
-    const fromReal = allLocal.find((i) => i.id === id || i.name.toLowerCase() === name.toLowerCase())
-    return fromReal ? enrichFoodItem(fromReal) : null
+    const fromApi = allMenu.find(
+      (i) => i.id === id || (i as FoodItem & { legacy_slug?: string | null }).legacy_slug === id || i.name.toLowerCase() === name.toLowerCase()
+    )
+    return fromApi || null
   }
 
   const todayDesi = resolveItem(todayPlan.desiDishId, todayPlan.desiDishName)
