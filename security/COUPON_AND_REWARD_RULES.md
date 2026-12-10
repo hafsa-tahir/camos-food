@@ -59,3 +59,42 @@ Mark each with your choice; defaults shown are what the code does **today**.
 
 To change a percentage: edit `src/lib/rewards/config.ts` (one place) and redeploy; no database change is needed.
 
+
+---
+
+## Plain-language summary of every financial rule that is implemented today
+
+1. **A friend uses someone else's coupon**: the friend pays 10 % less on the *whole items total* (before any deal or credit).
+2. **You use your own coupon**: you pay 20 % less; nobody receives a reward for it.
+3. **Reward for the code owner**: after the friend's payment is *confirmed* (Stripe webhook, or an admin clicking
+   Verify for JazzCash / Cash on Delivery), the owner receives account credit equal to 20 % of the friend's *items
+   total*, once. If the friend's order is cancelled or rejected first, no reward is ever created.
+4. **Account credit**: can be spent at checkout; the server uses the smaller of (what you ask for, what you have,
+   what you still owe). It is taken immediately and **given back** if the order is cancelled/rejected/expires.
+5. **Deal discounts**: only if the deal is active, inside its dates, the order meets the deal minimum, and only on
+   the products/category the deal covers; capped by the deal maximum and never above the eligible amount.
+6. **Stacking**: deal + coupon + credit are *added* (each computed from the items total; total can never go below 0).
+7. **One use per coupon**; two people clicking at the same instant cannot both get it (proved with real concurrent
+   connections, see `security/SECURITY_TEST_REPORT.md`).
+8. **Orders fully paid with credit** pay no referral reward (prevents earn-spend loops).
+9. **Refund**: spent credit returns to the customer; the owner's reward is taken back only if the owner still has
+   it, otherwise the order is flagged `needs_owner_review` (no negative balances, nothing silently forgiven).
+10. **Signup bonus**: none (old code gave PKR 200; disabled until you decide).
+
+## Where each UNCONFIRMED rule is implemented (change here once you decide)
+
+| Open decision | Current behaviour | Exact location to change |
+|---|---|---|
+| Friend discount % | 10 | `src/lib/rewards/config.ts` -> `friendDiscountPercent` |
+| Owner self-use discount % | 20 | `src/lib/rewards/config.ts` -> `ownerSelfDiscountPercent` |
+| Owner reward % | 20 | `src/lib/rewards/config.ts` -> `ownerRewardPercentOfSubtotal` |
+| Signup reward (PKR) | 0 (disabled) | `src/lib/rewards/config.ts` -> `signupReferralRewardPkr` (nothing consumes it yet: enabling it also needs new code) |
+| Reward base (subtotal vs cash paid) | subtotal | `supabase/migrations/005_financial_core.sql`: `create_order_secure`, where `reward_amount` is computed (`round(v_subtotal * v_reward_pct / 100, 2)`) |
+| Stacking order of deal / coupon / credit | additive on the items total | same function: `v_coupon_discount := round(v_subtotal * v_coupon_pct / 100, 2)` and the `v_remaining` line |
+| No reward on fully-credit orders | enforced | `settle_order_payment`: `AND v_order.total > 0` |
+| Coupon / reward expiry | none | would need a column + checks in `create_order_secure` and `settle_order_payment` |
+| Refund of an already-spent reward | flag for owner | `refund_order`: the `needs_owner_review` branch |
+| COD reward timing | when an admin verifies cash collected | `src/app/api/admin/orders/[id]/payment/route.ts` (verify action) -> `settle_order_payment` |
+
+**Do not go live until you have ticked decisions 1-9 above.** The migration files are not applied to production, so
+changing `005_financial_core.sql` now is free; after it is applied, change rules with a new migration instead.

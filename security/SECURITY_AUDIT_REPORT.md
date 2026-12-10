@@ -3,9 +3,9 @@
 Baseline reviewed: `main` @ `5da1676`. Every finding below was **re-verified in the code at that commit before being changed**.
 Fixes are on branch `security/hardening`. Frameworks used: OWASP Top 10 (2021) and OWASP API Security Top 10 (2023).
 
-"Test evidence" names the automated test that now guards the fix. Test types: **DB** = real PostgreSQL (PGlite) security/financial tests,
+"Test evidence" names the automated test that now guards the fix. Test types: **DB** = PostgreSQL (PGlite) security/financial tests, **PG** = tests on a real PostgreSQL 17 server with independent connections (true concurrency, real roles, legacy-data migration), **HTTP** = the built app run with `next start` against a local Supabase mock, **BROWSER** = Chrome smoke tests,
 **UNIT** = pure-function tests, **STATIC** = source guards that fail the build, **BUILD** = `next build`/`tsc`.
-Everything marked *not live-tested* still needs the staging verification in `SECURITY_DEPLOYMENT_CHECKLIST.md`.
+Everything marked *not live-tested* still needs the staging verification in `SECURITY_DEPLOYMENT_CHECKLIST.md` (no real Supabase/Stripe project was available).
 
 ## Findings
 
@@ -36,23 +36,44 @@ Everything marked *not live-tested* still needs the staging verification in `SEC
 | M-04 | Medium | Wildcard `*.trycloudflare.com` allowed in production Server Actions origins. | `next.config.ts` | Dev-only. | BUILD | Fixed |
 | M-05 | Medium | Public menu used service role, returned `*`, merged stale in-code items (resurrecting deleted/disabled dishes, old prices), cached 60 s. | `api/menu*` | Explicit public columns, `active/inactive` only, DB-only (503 on failure), validated filters, short public cache. | code review | Fixed |
 | M-06 | Medium | Profile update ignored DB errors and returned success; partial diet updates overwrote with `undefined`. | `api/profile` | Errors checked, strict schema, merge-only updates. | code review | Fixed |
-| M-07 | Medium | Cart/favourites in `localStorage` persisted across accounts on a shared device. | stores | Cleared on sign-out. **Cart prices are still display-only**; server recalculates. | n/a | Partially fixed |
+| M-07 | Medium | Cart/favourites (and saved body metrics) in `localStorage` persisted across accounts on a shared device; cart prices were whatever was stored when the item was added. | stores, orders page, checkout | All cleared on sign-out; checkout re-aligns cart prices with the live catalog (`syncPrices`); server always re-prices. | STATIC | Fixed |
 | M-08 | Medium | Business "today" used UTC (`toISOString().split('T')[0]`). | logs, diet-plan | `getPakistanDateString()` (Asia/Karachi); subscription start dates set in SQL with `AT TIME ZONE 'Asia/Karachi'`. | UNIT (19:00 UTC roll-over) | Fixed |
-| M-09 | Medium | No CSP/HSTS. | `next.config.ts` | HSTS (prod) + CSP in **report-only** mode; other headers kept. | BUILD | **Partially fixed – CSP not enforced yet** |
+| M-09 | Medium | No CSP/HSTS. | `next.config.ts` | HSTS (prod) + CSP in **report-only** mode; other headers kept. Browser test found the policy would have broken the site fonts (Google Fonts origins missing): fixed with the two exact font origins. | HTTP (headers); BROWSER (no violations on 9 public pages x 2 viewports + admin dashboard) | **Partially fixed - CSP still report-only (not enforced)** |
 | M-10 | Medium | `NOT NULL` + `ON DELETE SET NULL` contradictions; no money/percent CHECK constraints. | `001` | Nullable FKs preserve history; CHECK constraints added `NOT VALID` (new writes enforced). | DB | Fixed (VALIDATE after reviewing reports) |
 | L-01 | Low | Minimum password length 4. | signup | 8–128. | UNIT | Fixed |
-| L-02 | Low/High | Vulnerable dependencies (`npm audit`): see `SECURITY_TEST_REPORT.md`. | package.json | See report. | audit | See report |
+| L-02 | High (deps) | Vulnerable dependencies: `next` 16.3.5 (critical advisory), `zod` <4.6.6 (GHSA-mrhx-c7xc-m3w5, memory exhaustion on oversized constrained collections), `source-map-js` <=1.2.1 (GHSA-68fv-2mgg-jv7q, event-loop DoS), `cross-spawn` 7.0.0-7.1.0 (dev, critical). | package.json | `next` 16.5.1; `zod` 4.6.7 (schemas migrated, error handling unchanged); `overrides`: `source-map-js` 1.3.0, `cross-spawn` 7.1.2. | `npm audit` (full, incl. dev): 0 critical / 0 high; 7 moderate remain (dev-only ESLint toolchain) | Fixed |
 
-**Counts:** Critical 10 · High 9 · Medium 10 · Low 2 (31 findings).
+**Counts (first pass):** Critical 10 · High 9 · Medium 10 · Low 2 (31 findings).
 
+## Second-pass review (final verification round)
+
+Independent re-review of migrations 004-007 and every financial/authorisation path, plus new real-PostgreSQL, HTTP and browser tests.
+These are **additional** findings in the hardening work itself or things it had not yet covered.
+
+| ID | Sev | Finding | Fix | Evidence |
+|---|---|---|---|---|
+| N-01 | Medium | **Idempotency key ignored the request contents.** Re-using a key with a different cart/coupon/credit silently returned the *original* order (customer would believe the new cart was ordered). | ``orders.request_hash`` (md5 of items, method, coupon, deal, credit, address, notes, reference); mismatch -> ``ERR:idempotency_conflict`` -> HTTP 409. | PG: ``same key with materially different contents is rejected`` (sequential + concurrent) |
+| N-02 | Medium | **Concurrent duplicate checkout failed instead of replaying.** Two identical requests: the second blocked on the coupon/credit row locks, then raised ``coupon_used`` (or double-considered credit) instead of returning the first result. | ``pg_advisory_xact_lock`` on (customer, key) at function start, then replay check. | PG: 15 identical simultaneous requests -> 1 order, 14 replays, 1 redemption, 1 credit movement, 1 subscription |
+| N-03 | Low | ``audit_admin_users_change()`` (SECURITY DEFINER trigger function) and other trigger functions were executable by anon/authenticated through default Supabase grants. Not exploitable (trigger functions cannot be called directly) but it widened the RPC surface. | Migration 005 section 12 revokes EXECUTE on all trigger functions in ``public``. | PG: catalogue audit "no SECURITY DEFINER function exposed to anon/authenticated" (found it) |
+| N-04 | Medium | Subscription ownership back-fill attached rows on e-mail match without an ambiguity guard (brief: "do not associate when matching is ambiguous"). | Attach only when exactly one customer owns that address. | PG: legacy-data migration test |
+| N-05 | Medium | **Stripe webhook retried forever** when money arrived for an order that had meanwhile expired/been cancelled (settlement refused -> HTTP 500 -> Stripe retries for days, money taken, no human told). | That specific refusal is recorded as ``failed`` with ``paid_for_non_payable_order: manual refund required`` and acknowledged (200) so it surfaces in ``webhook_events`` for you. | code review; STATIC |
+| N-06 | Medium | **Stale prices shown to customers.** The product page preferred the in-code baseline over the database record (e.g. DB price Rs 550 vs code Rs 250), and the display fallback invented ``500`` for a DB price of 0. Charged amount was always the DB price (server-side), but the customer saw another number. | Product page renders the baseline only for first paint and replaces it with the database record; display price uses the DB value even when 0; checkout calls ``syncPrices`` against ``/api/menu`` and tells the customer if a price changed. | STATIC; BROWSER (pages render) |
+| N-07 | Low | Stripe Checkout Session creation was not idempotent under concurrent retries (could create two sessions for one order). | Stripe ``idempotencyKey`` = ``camos-order-<order id>``. | code review |
+| N-08 | Low | Saved body metrics (weight/height/age) stayed in ``localStorage`` after sign-out on a shared device. | Removed on sign-out. | code review |
+| N-09 | Low | Two admin GET/POST handlers ignored database errors (a failed query looked like "order not found" / "no proof uploaded"). | Errors are checked and mapped (503/500), never presented as empty results. | STATIC (no sloppy ``{ data }``-only reads in the payment route) |
+| N-10 | Info | The first ESLint pass counted 75 errors: 37 unescaped JSX entities, 25 explicit ``any``, 12 setState-in-effect, 1 ``<a>`` for an internal page. All fixed (0 errors); 64 warnings remain (unused variables, ``<img>``). | see ``SECURITY_TEST_REPORT.md`` | ESLint |
+| N-11 | Low (open) | A signed-in **non-admin** who repeatedly requests ``/admin`` writes one ``admin.access_denied`` audit row per request (log growth, not a bypass). | Not changed (needs a policy decision: rate-limit vs. sample). The ``admin_audit_logs`` table is append-only, so monitor its size. | - |
+| N-12 | Info | Browser smoke test: a fetch whose 401 body is never read keeps Chrome's network "busy" on ``/coupons`` (harmless; page works). | Test waits for ``load`` + settle instead of ``networkidle``. | BROWSER |
+
+**Counts after the second pass:** Critical 10 · High 9 · Medium 15 · Low 7 · Info 2 (43 entries; the 31 original findings are all Fixed or "owner action"; N-11 is the only open item).
 ## Not changed on purpose
 Visual design, branding, food/plan prices (seed preserves existing DB prices), schedules, contact info, offers.
 
 ## Known gaps / residual risk (honest list)
-1. Nothing was run against a real Supabase project or Stripe test account (no isolated environment/credentials available). SQL was tested on a real Postgres engine (PGlite) with a Supabase-compatible role shim; HTTP handlers are verified by type-check, build, static guards and review, **not by end-to-end requests**.
-2. PGlite is single-connection, so **true simultaneous-request races were not exercised**. Safety relies on row locks (`FOR UPDATE`, locking `UPDATE … WHERE balance >= x`) and unique indexes, whose sequential behaviour is tested. Run the concurrency script from the checklist on staging.
-3. CSP is report-only. MFA, e-mail delivery (SMTP), the private bucket, and signed URLs need the staging checks.
-4. Admin dashboard orders table shows the first 50 orders (API is paginated; no pager UI added to avoid layout changes).
-5. Reward business rules marked "owner decision" are implemented as documented defaults, not confirmed.
-6. Pre-existing ESLint errors (≈70, style/`any`) remain in files not related to security.
-
+1. **No real Supabase project or Stripe account was available.** Everything below is verified only against a local PostgreSQL server plus a local mock of Supabase Auth/PostgREST: real Supabase Auth (JWT issuing, e-mail delivery/SMTP, TOTP enrolment and verification), Supabase Storage (private bucket, signed URLs) and Stripe test-mode webhooks are **unverified**.
+2. True concurrency **is** now tested (independent PostgreSQL connections), but on a local PostgreSQL 17, not on your Supabase instance (version/extensions may differ slightly).
+3. CSP is still **report-only**. It produces no violations in the tested pages, but Stripe checkout, Supabase realtime/storage image hosts and any third-party widgets were not exercised, and ``script-src`` still needs ``'unsafe-inline'`` (Next.js inline bootstrap); a nonce-based policy is a future hardening step.
+4. Admin dashboard orders table shows the first 50 orders (API is paginated; no pager UI was added to avoid layout changes).
+5. Reward business rules marked "owner decision" are documented defaults, not confirmed.
+6. No visual regression comparison against the pre-hardening site could be run (the old version needs its own backend); UI-affecting changes are limited to the items listed in ``SECURITY_TEST_REPORT.md`` -> "UI changes".
+7. N-11 (audit-row growth from repeated forbidden ``/admin`` hits) is open.

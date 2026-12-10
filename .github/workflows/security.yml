@@ -13,10 +13,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Public, fake values only. CI never receives real credentials.
+  NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key-not-real
+  NEXT_PUBLIC_APP_URL: https://ci.example.com
+
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       # NOTE: first-party actions are pinned to a major tag. For stricter supply-chain hardening, replace the tags
       # with full commit SHAs (e.g. via Dependabot / `pin-github-action`).
@@ -31,18 +37,54 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Type check
         run: npm run typecheck
+      - name: ESLint (errors fail the build; warnings are reported)
+        run: npx eslint src --quiet
       - name: Unit + static security guards
         run: npm run test:unit
-      - name: Database security + financial tests (PGlite, no external database)
+      - name: Database security + financial tests (PGlite)
         run: npm run test:db
       - name: Secret scan (tracked files + history; values never printed)
         run: node scripts/secret-scan.mjs
-      - name: Production build (placeholder public env only; no real credentials)
+      - name: Production build (placeholder public env only)
         run: npm run build
-        env:
-          NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key-not-real
-          NEXT_PUBLIC_APP_URL: https://ci.example.com
-      - name: Dependency audit (production deps; fails on high/critical)
-        run: npm audit --omit=dev --audit-level=high
+      - name: Scan build output for privileged credentials
+        run: node scripts/scan-build.mjs
+      - name: Dependency audit (all deps; fails on high/critical)
+        run: npm audit --audit-level=high
 
+  postgres-integration:
+    # Real PostgreSQL server (official binaries via the embedded-postgres dev dependency), independent
+    # connections: concurrency, RLS with real roles, legacy-data migration. Not Supabase itself.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Prepare the PostgreSQL binaries (their postinstall creates shared-library symlinks)
+        run: node node_modules/@embedded-postgres/linux-x64/scripts/hydrate-symlinks.js
+      - name: Real-PostgreSQL tests
+        run: npm run test:pg
+
+  app-http-and-browser:
+    # Builds the real app, runs it against a LOCAL MOCK of Supabase and drives it with HTTP + Chrome.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build once, then HTTP + auth + browser tests (Chrome is preinstalled on the runner)
+        run: npm run test:app
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
