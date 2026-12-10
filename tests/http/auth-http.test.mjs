@@ -180,6 +180,81 @@ describe('password recovery and verification resend are rate limited and generic
     const r = await post('/api/auth/reset-password', { password: 'brand-new-long-password' })
     assert.ok([400, 401, 403].includes(r.status), String(r.status))
   })
+  test('authenticated password change requires current_password, rejects wrong password, succeeds with right password and revokes other sessions', async () => {
+    const { sessionCookie } = await import('./mock-supabase.mjs')
+    const a = addAccount({ password: 'old-strong-password' })
+    const cookie = sessionCookie({ id: a.id, email: a.email })
+    const session = JSON.parse(Buffer.from(decodeURIComponent(cookie).split('base64-')[1], 'base64url').toString())
+    state.tokenUsers.set(session.access_token, { id: a.id, email: a.email })
+
+    // Missing current_password -> 400 current_password_required
+    const missing = await fetch(APP_URL + '/api/auth/reset-password', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: APP_URL, cookie },
+      body: JSON.stringify({ password: 'new-strong-password-123' }),
+    })
+    assert.equal(missing.status, 400)
+    assert.equal((await missing.json()).code, 'current_password_required')
+
+    // Wrong current_password -> 401
+    const wrong = await fetch(APP_URL + '/api/auth/reset-password', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: APP_URL, cookie },
+      body: JSON.stringify({ password: 'new-strong-password-123', current_password: 'wrong-password' }),
+    })
+    assert.equal(wrong.status, 401)
+    assert.equal(state.accounts.get(a.email).password, 'old-strong-password')
+
+    // Correct current_password -> 200 and revokes other sessions
+    const from = sinceCount()
+    const ok = await fetch(APP_URL + '/api/auth/reset-password', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: APP_URL, cookie },
+      body: JSON.stringify({ password: 'new-strong-password-123', current_password: 'old-strong-password' }),
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(state.accounts.get(a.email).password, 'new-strong-password-123')
+    assert.ok(stack.mock.log.slice(from).some((e) => e.path === '/auth/v1/logout' && e.search.includes('scope=others')), 'other sessions must be revoked')
+  })
+  test('genuine recovery session (amr contains recovery) can set new password without current_password', async () => {
+    const { sessionCookie } = await import('./mock-supabase.mjs')
+    const a = addAccount({ password: 'forgotten-password' })
+    const now = Math.floor(Date.now() / 1000)
+    const cookie = sessionCookie({ id: a.id, email: a.email, amr: [{ method: 'recovery', timestamp: now - 30 }] })
+    const session = JSON.parse(Buffer.from(decodeURIComponent(cookie).split('base64-')[1], 'base64url').toString())
+    state.tokenUsers.set(session.access_token, { id: a.id, email: a.email })
+
+    const ok = await fetch(APP_URL + '/api/auth/reset-password', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: APP_URL, cookie },
+      body: JSON.stringify({ password: 'recovered-strong-password' }),
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(state.accounts.get(a.email).password, 'recovered-strong-password')
+  })
+  test('active admin changing password outside recovery requires AAL2 MFA', async () => {
+    const { sessionCookie } = await import('./mock-supabase.mjs')
+    const a = addAccount({ password: 'admin-old-password' })
+    state.admins.set(a.id, { role: 'owner', is_active: true })
+    const cookie = sessionCookie({ id: a.id, email: a.email, aal: 'aal1', verifiedFactor: true })
+    const session = JSON.parse(Buffer.from(decodeURIComponent(cookie).split('base64-')[1], 'base64url').toString())
+    state.tokenUsers.set(session.access_token, { id: a.id, email: a.email })
+
+    const r = await fetch(APP_URL + '/api/auth/reset-password', {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: APP_URL, cookie },
+      body: JSON.stringify({ password: 'admin-new-password-123', current_password: 'admin-old-password' }),
+    })
+    assert.equal(r.status, 401)
+    assert.equal((await r.json()).code, 'mfa_required')
+  })
+  test('malformed/empty rate_limit_hit response fails closed (HTTP 503) for auth endpoints', async () => {
+    const a = addAccount()
+    try {
+      for (const bad of [null, [], [{}], [{ allowed: 'yes', retry_after: 0 }]]) {
+        state.rateMalformed = bad
+        const r = await post('/api/auth/login', { email: a.email, password: a.password })
+        assert.equal(r.status, 503, `malformed rate limit ${JSON.stringify(bad)} must fail closed`)
+      }
+    } finally {
+      state.rateMalformed = undefined
+    }
+  })
   test('callback ignores off-site redirect targets', async () => {
     const r = await fetch(APP_URL + '/auth/callback?next=https://evil.example/x', { redirect: 'manual' })
     const loc = r.headers.get('location') || ''

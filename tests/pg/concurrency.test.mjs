@@ -326,17 +326,66 @@ describe('financial settlement concurrency', () => {
     rec('settle vs cancel race, 20 rounds x 2 simultaneous calls', 40, 'every round: exactly one of {verified + reward + active subscription} or {cancelled + released coupon + no reward}', `settled ${outcome.settled}, cancelled ${outcome.cancelled}, inconsistent 0`, 'ledger = balance for owner and buyer in every round')
   })
 
-  test('burst: concurrent refunds reverse the reward exactly once', async () => {
+  test('burst: concurrent two-step refunds create one refund record and reverse the reward exactly once', async () => {
     const admin = await addAdmin(pool, 'AdminR')
     const { owner, orderId } = await paidOrder()
     await tryCall(pool, 'SELECT public.settle_order_payment($1,NULL,NULL,NULL)', [orderId])
     assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [owner.id])).b), 600)
-    const rs = await burst(Array.from({ length: 6 }, () => () => tryCall(pool, "SELECT public.refund_order($1,$2,'customer refund') AS r", [orderId, admin.id])))
+
+    const reqs = await burst(Array.from({ length: 6 }, () => () => tryCall(pool, "SELECT public.request_refund($1,$2,'customer refund',NULL) AS r", [orderId, admin.id])))
+    assert.ok(reqs.every((r) => r.ok))
+    assert.equal((await one('SELECT count(*)::int AS n FROM public.payment_refunds WHERE order_id=$1', [orderId])).n, 1)
+    assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [owner.id])).b), 600)
+
+    const rs = await burst(Array.from({ length: 6 }, () => () => tryCall(pool, "SELECT public.complete_refund($1,$2,'CASH-REF-1',NULL,FALSE) AS r", [orderId, admin.id])))
     assert.ok(rs.every((r) => r.ok))
     assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [owner.id])).b), 0)
     assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE customer_id=$1 AND type='reward_reversal'", [owner.id])).n, 1)
-    rec('refund: 6 simultaneous refunds of a rewarded order', 6, 'reward reversed exactly once (balance 600 -> 0)', 'balance 0, 1 reversal row', 'ledger = balance')
+    rec('refund: 6 simultaneous requests + 6 simultaneous completions of a rewarded order', 12, '1 refund row; reward reversed once (600 -> 0)', 'balance 0, 1 reversal row', 'ledger = balance')
     await ledgerConsistent(owner.id)
+  })
+
+  test('burst: 10 simultaneous JazzCash proof registrations against max=3 -> exactly 3 succeed', async () => {
+    const c = await addCustomer(pool, 'ProofRace')
+    const dish = await addProduct(pool, { name: 'ProofDish', price: 700 })
+    const o = await tryOrder(pool, c.id, { items: [{ key: dish, qty: 1 }], method: 'jazzcash', ref: 'PRF' + randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase() })
+    assert.ok(o.ok)
+    const oid = o.result.order_id
+    const rs = await burst(Array.from({ length: 10 }, (_, i) => () =>
+      tryCall(pool, "SELECT public.register_payment_proof($1,$2,$3,'image/png',1024,'abc',3)", [oid, c.id, `${c.id}/${oid}/${i}-${randomUUID()}.png`])
+    ))
+    assert.equal(rs.filter((r) => r.ok).length, 3)
+    assert.deepEqual([...new Set(codes(rs))], ['max_proofs_exceeded'])
+    assert.equal((await one('SELECT count(*)::int AS n FROM public.payment_proofs WHERE order_id=$1', [oid])).n, 3)
+    assert.equal((await one('SELECT payment_status FROM public.orders WHERE id=$1', [oid])).payment_status, 'proof_submitted')
+    rec('proof upload: 10 simultaneous registrations on 1 order (max 3)', 10, 'exactly 3 stored, 7 refused with max_proofs_exceeded', `${rs.filter((r) => r.ok).length} stored`, 'payment_proofs=3, payment_status=proof_submitted')
+  })
+
+  test('burst: 15 simultaneous coupon creations against max_active=5 -> exactly 5 succeed', async () => {
+    const c = await addCustomer(pool, 'CouponRace')
+    const rs = await burst(Array.from({ length: 15 }, (_, i) => () =>
+      tryCall(pool, 'SELECT public.create_coupon_secure($1,$2,10,20,5)', [c.id, `CAMO-R${String(i).padStart(2, '0')}${randomUUID().slice(0, 3).toUpperCase()}`])
+    ))
+    assert.equal(rs.filter((r) => r.ok).length, 5)
+    assert.deepEqual([...new Set(codes(rs))], ['max_active_coupons'])
+    assert.equal((await one('SELECT count(*)::int AS n FROM public.coupons WHERE owner_id=$1 AND is_active AND archived_at IS NULL', [c.id])).n, 5)
+    rec('coupon generation: 15 simultaneous creations (max 5)', 15, 'exactly 5 created, 10 refused with max_active_coupons', `${rs.filter((r) => r.ok).length} created`, 'active coupons=5')
+  })
+
+  test('burst: 10 simultaneous claim_webhook_event calls -> 1 claimed, 9 in_progress; failed event is reclaimable', async () => {
+    const eid = 'evt_claim_' + randomUUID()
+    const rs = await burst(Array.from({ length: 10 }, () => () =>
+      tryCall(pool, "SELECT public.claim_webhook_event('stripe',$1,'checkout.session.completed',300) AS s", [eid])
+    ))
+    assert.ok(rs.every((r) => r.ok))
+    const vals = rs.map((r) => r.rows[0].s)
+    assert.equal(vals.filter((v) => v === 'claimed').length, 1)
+    assert.equal(vals.filter((v) => v === 'in_progress').length, 9)
+    await pool.query("UPDATE public.webhook_events SET status='failed' WHERE provider='stripe' AND event_id=$1", [eid])
+    assert.equal((await one("SELECT public.claim_webhook_event('stripe',$1,'checkout.session.completed',300) AS s", [eid])).s, 'claimed')
+    await pool.query("UPDATE public.webhook_events SET status='processed' WHERE provider='stripe' AND event_id=$1", [eid])
+    assert.equal((await one("SELECT public.claim_webhook_event('stripe',$1,'checkout.session.completed',300) AS s", [eid])).s, 'duplicate')
+    rec('webhook claiming: 10 simultaneous deliveries of 1 event', 10, '1 claimed, 9 in_progress; failed reclaimable; processed duplicate', '1 claimed, 9 in_progress', 'exact single active worker per event')
   })
 
   test('duplicate JazzCash reference cannot be used by two concurrent orders', async () => {

@@ -108,12 +108,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Idempotent profile initialisation for the verified user id (never overwrites).
-    await service
+    const { error: upsertError } = await service
       .from('customers')
       .upsert(
         { id: user.id, email: user.email ?? '', name: String(user.user_metadata?.name || user.email?.split('@')[0] || 'Customer').slice(0, 100) },
         { onConflict: 'id', ignoreDuplicates: true }
       )
+    if (upsertError) {
+      if (upsertError.code === '23505') {
+        return apiError('We found a problem with your account record. Please contact support so we can fix it safely.', 409)
+      }
+      return mapDbError(upsertError)
+    }
 
     const notes = [input.notes].filter(Boolean).join(' ') // payment metadata is NEVER stored in free-form notes
 
@@ -141,8 +147,14 @@ export async function POST(request: NextRequest) {
     if (order.payment_method === 'stripe' && Number(order.total) > 0 && stripe) {
       try {
         const appUrl = trustedAppUrl()
-        const { data: row } = await service.from('orders').select('stripe_session_id').eq('id', order.order_id).single()
-        if (row?.stripe_session_id) {
+        const { data: row, error: rowError } = await service
+          .from('orders')
+          .select('stripe_session_id')
+          .eq('id', order.order_id)
+          .maybeSingle()
+        if (rowError || !row) throw new Error(`order_lookup_failed:${rowError?.code || 'missing'}`)
+
+        if (row.stripe_session_id) {
           const existing = await stripe.checkout.sessions.retrieve(row.stripe_session_id)
           checkoutUrl = existing.status === 'open' ? existing.url : null
         } else {
@@ -165,16 +177,34 @@ export async function POST(request: NextRequest) {
             success_url: `${appUrl}/orders?checkout=pending`,
             cancel_url: `${appUrl}/cart`,
           }, { idempotencyKey: `camos-order-${order.order_id}` }) // concurrent retries cannot create two sessions
-          checkoutUrl = session.url
-          await service.from('orders').update({ stripe_session_id: session.id }).eq('id', order.order_id)
-          await service.from('payment_transactions').insert({
+
+          // Persist session ID and transaction row BEFORE returning checkoutUrl; if persistence fails,
+          // the webhook would later reject the payment as mismatched, so we must fail and compensate.
+          const { error: saveSessionError } = await service
+            .from('orders')
+            .update({ stripe_session_id: session.id })
+            .eq('id', order.order_id)
+          if (saveSessionError) throw new Error(`save_stripe_session_failed:${saveSessionError.code}`)
+
+          const { error: txError } = await service.from('payment_transactions').insert({
             order_id: order.order_id, provider: 'stripe', provider_ref: session.id, amount_expected: order.total, currency: 'PKR', status: 'pending',
           })
+          if (txError && txError.code !== '23505') throw new Error(`insert_payment_tx_failed:${txError.code}`)
+
+          checkoutUrl = session.url
         }
       } catch (stripeError) {
         console.error('[orders] stripe session failed:', stripeError instanceof Error ? stripeError.message : 'unknown')
         // Do not leave an unpayable order holding a coupon or credit.
-        await service.rpc('cancel_order_unpaid', { p_order: order.order_id, p_actor: null, p_reason: 'Stripe session could not be created', p_payment_status: 'failed' })
+        const { error: cancelError } = await service.rpc('cancel_order_unpaid', {
+          p_order: order.order_id,
+          p_actor: null,
+          p_reason: 'Stripe session could not be created or saved',
+          p_payment_status: 'failed',
+        })
+        if (cancelError) {
+          console.error('[orders] CRITICAL: failed to cancel order after stripe failure:', order.order_id, cancelError.code)
+        }
         return apiError('Card payment could not be started. Please try again or choose another payment method.', 502)
       }
     }

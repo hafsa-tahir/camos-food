@@ -65,7 +65,7 @@ describe('Customer A vs Customer B (authenticated role, RLS + privileges)', () =
       }
       const items = await denied(c, 'SELECT count(*)::int AS n FROM public.order_items WHERE order_id=$1', [orderB])
       assert.equal(items.rows[0].n, 0)
-      for (const t of ['payment_proofs', 'payment_transactions', 'coupon_redemptions', 'webhook_events', 'order_status_history', 'admin_users', 'admin_audit_logs', 'rate_limit_counters']) {
+      for (const t of ['payment_proofs', 'payment_transactions', 'payment_refunds', 'coupon_redemptions', 'webhook_events', 'order_status_history', 'admin_users', 'admin_audit_logs', 'rate_limit_counters']) {
         const r = await denied(c, `SELECT 1 FROM public.${t} LIMIT 1`)
         assert.equal(r.ok, false, `${t} must not be readable by customers`)
         assert.equal(r.code, '42501')
@@ -142,6 +142,11 @@ describe('Customer A vs Customer B (authenticated role, RLS + privileges)', () =
         ["SELECT public.admin_adjust_credit($1,1000,'free money please',$1,'12345678')", [A.id]],
         ['SELECT public.settle_order_payment($1,NULL,NULL,NULL)', [orderB]],
         ["SELECT public.refund_order($1,$2,'x')", [orderB, A.id]],
+        ["SELECT public.request_refund($1,$2,'reason here',NULL)", [orderB, A.id]],
+        ["SELECT public.complete_refund($1,$2,'REF-1',NULL,FALSE)", [orderB, A.id]],
+        ["SELECT public.register_payment_proof($1,$2,'p','image/png',10,'x',3)", [orderB, A.id]],
+        ["SELECT public.create_coupon_secure($1,'CAMO-HACK1',10,20,20)", [A.id]],
+        ["SELECT public.claim_webhook_event('stripe','evt_1','test',300)", []],
         ["SELECT public.cancel_order_unpaid($1,NULL,'x','cancelled')", [orderB]],
         ['SELECT public.mark_proof_submitted($1,$2)', [orderB, B.id]],
         ["SELECT public.set_fulfilment_status($1,'delivered',$2)", [orderB, A.id]],
@@ -258,7 +263,7 @@ describe('service_role (server) functions work, and authorisation checks inside 
     const dish = await addProduct(pool, { name: 'SvcDish', price: 100 })
     const r = await tryOrder(pool, c.id, { items: [{ key: dish, qty: 1 }] })
     assert.ok(r.ok)
-    const notAdmin = await tryCall(pool, "SELECT public.refund_order($1,$2,'nope')", [r.result.order_id, c.id])
+    const notAdmin = await tryCall(pool, "SELECT public.request_refund($1,$2,'nope here',NULL)", [r.result.order_id, c.id])
     assert.equal(notAdmin.code, 'not_admin')
     const notAdmin2 = await tryCall(pool, "SELECT public.set_fulfilment_status($1,'confirmed',$2)", [r.result.order_id, c.id])
     assert.equal(notAdmin2.code, 'not_admin')

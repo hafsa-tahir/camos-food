@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { apiError, jsonNoStore, handleUnexpected } from '@/lib/security/errors'
+import { apiError, jsonNoStore, mapDbError, handleUnexpected } from '@/lib/security/errors'
 import { enforceRateLimit, RATE_RULES } from '@/lib/security/rateLimit'
 import { secureRandomCode } from '@/lib/security/auth-helpers'
 import { REWARD_CONFIG } from '@/lib/rewards/config'
@@ -12,8 +12,8 @@ const MAX_ACTIVE_COUPONS = 20
 export async function GET() {
   try {
     const supabase = await createClient()
-    const { data: userData } = await supabase.auth.getUser()
-    if (!userData?.user) return jsonNoStore({ data: null, all: [] })
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return jsonNoStore({ data: null, all: [] })
 
     const { data: coupons, error } = await supabase
       .from('coupons')
@@ -28,7 +28,7 @@ export async function GET() {
   }
 }
 
-/** Generates a referral code. The client supplies NOTHING: discount, reward, owner and limits are server-set. */
+/** Generates a referral code atomically via create_coupon_secure(). */
 export async function POST() {
   try {
     const supabase = await createClient()
@@ -41,47 +41,40 @@ export async function POST() {
     if (!limited.ok) return limited.response!
 
     const service = await createServiceClient()
-    await service
+    const { error: upsertError } = await service
       .from('customers')
       .upsert(
         { id: user.id, email: user.email ?? '', name: String(user.user_metadata?.name || user.email?.split('@')[0] || 'Customer').slice(0, 100) },
         { onConflict: 'id', ignoreDuplicates: true }
       )
+    if (upsertError) {
+      if (upsertError.code === '23505') {
+        return apiError('We found a problem with your account record. Please contact support so we can fix it safely.', 409)
+      }
+      return mapDbError(upsertError)
+    }
 
-    const { count } = await service
-      .from('coupons')
-      .select('id', { count: 'exact', head: true })
-      .eq('owner_id', user.id)
-      .eq('is_active', true)
-      .is('archived_at', null)
-    if ((count || 0) >= MAX_ACTIVE_COUPONS) return apiError('You already have the maximum number of active referral codes.', 409)
-
-    // Cryptographically secure code; a unique constraint is the real collision guard.
+    // Atomic limit + insert inside create_coupon_secure() (locks customer row FOR UPDATE).
+    // Retry on the rare 23505 random code collision.
     for (let attempt = 0; attempt < 6; attempt++) {
       const code = `CAMO-${secureRandomCode(6)}`
-      const { data, error } = await service
-        .from('coupons')
-        .insert({
-          code,
-          owner_id: user.id,
-          friend_discount_percent: REWARD_CONFIG.friendDiscountPercent,
-          owner_reward_amount: REWARD_CONFIG.ownerSelfDiscountPercent, // legacy column shown as "20%" in the UI; rules live in rewards/config.ts
-          max_uses: 1,
-          times_used: 0,
-          is_active: true,
-        })
-        .select(COUPON_COLUMNS)
-        .single()
+      const { data, error } = await service.rpc('create_coupon_secure', {
+        p_owner: user.id,
+        p_code: code,
+        p_friend_discount_percent: REWARD_CONFIG.friendDiscountPercent,
+        p_owner_reward_amount: REWARD_CONFIG.ownerSelfDiscountPercent, // legacy column shown as "20%" in UI; rules live in rewards/config.ts
+        p_max_active: MAX_ACTIVE_COUPONS,
+      })
       if (!error && data) {
+        const coupon = data as { code: string }
         return jsonNoStore({
           data,
-          message: `Your referral code ${data.code} is ready! Share it with friends for ${REWARD_CONFIG.friendDiscountPercent}% OFF.`,
+          message: `Your referral code ${coupon.code} is ready! Share it with friends for ${REWARD_CONFIG.friendDiscountPercent}% OFF.`,
         })
       }
-      if (error?.code !== '23505') {
-        console.error('[coupons] insert failed:', error?.code)
-        return apiError('Failed to generate referral code. Please try again.', 500)
-      }
+      if (error?.code === '23505') continue
+      if (error) return mapDbError(error)
+      return apiError('Failed to generate referral code. Please try again.', 500)
     }
     return apiError('Failed to generate a unique referral code. Please try again.', 500)
   } catch (err) {
@@ -93,8 +86,8 @@ export async function POST() {
 export async function DELETE(request: NextRequest) {
   try {
     const supabase = await createClient()
-    const { data: userData } = await supabase.auth.getUser()
-    if (!userData?.user) return apiError('You must be logged in.', 401)
+    const { data: userData, error: authError } = await supabase.auth.getUser()
+    if (authError || !userData?.user) return apiError('You must be logged in.', 401)
 
     const id = request.nextUrl.searchParams.get('id')
     const code = request.nextUrl.searchParams.get('code')?.trim().toUpperCase()

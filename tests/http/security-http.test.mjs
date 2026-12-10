@@ -221,9 +221,20 @@ describe('every /api/admin/* endpoint and method (discovered from the source tre
     // The session JWT built above carries only a password amr entry, i.e. no recent TOTP.
     const u = mkUser({ label: 'stepup', aal: 'aal2', verifiedFactor: true, admin: { role: 'owner' } })
     const orderId = randomUUID()
-    const r = await send('POST', `/api/admin/orders/${orderId}/payment`, { cookie: u.cookie, body: { action: 'refund', reason: 'testing step up' } })
+    const r = await send('POST', `/api/admin/orders/${orderId}/payment`, { cookie: u.cookie, body: { action: 'request_refund', reason: 'testing step up' } })
     assert.equal(r.status, 401)
     assert.equal((await r.json()).code, 'step_up_required')
+  })
+
+  test('repeated unauthorized /admin API hits by one non-admin are throttled in admin_audit_logs (no log amplification)', async () => {
+    const u = mkUser({ label: 'flooder' })
+    const from = stack.mock.log.length
+    for (let i = 0; i < 8; i++) {
+      const r = await send('GET', '/api/admin/orders', { cookie: u.cookie })
+      assert.equal(r.status, 403)
+    }
+    const audits = stack.mock.log.slice(from).filter((e) => e.path === '/rest/v1/admin_audit_logs' && e.method === 'POST')
+    assert.equal(audits.length, 3, 'audit-log writes capped at 3 per 5-min window per user')
   })
 })
 
@@ -321,6 +332,34 @@ describe('Stripe webhook (signature checks, optional configuration)', () => {
     assert.equal(r.status, 200)
     const settle = stack.mock.log.filter((e) => e.path.includes('settle_order_payment'))
     assert.deepEqual(settle, [])
+  })
+  test('DB failures during Stripe webhook (claim error, in_progress, order lookup failure, status update failure) return 5xx, never 200', async () => {
+    const paidPayload = JSON.stringify({
+      id: 'evt_dbfail_' + randomUUID().replace(/-/g, ''),
+      object: 'event',
+      type: 'checkout.session.completed',
+      data: { object: { id: 'cs_test_1', payment_status: 'paid', amount_total: 100000, currency: 'pkr', metadata: { order_id: randomUUID(), user_id: randomUUID() } } },
+    })
+    try {
+      state.webhookClaimResult = 'error'
+      assert.equal((await post(paidPayload, { 'stripe-signature': sign(paidPayload) })).status, 500)
+
+      state.webhookClaimResult = 'in_progress'
+      assert.equal((await post(paidPayload, { 'stripe-signature': sign(paidPayload) })).status, 503)
+
+      state.webhookClaimResult = 'claimed'
+      state.failOrderLookup = true
+      assert.equal((await post(paidPayload, { 'stripe-signature': sign(paidPayload) })).status, 500, 'DB outage during order lookup must return 500, not invalid payment 200')
+
+      state.failOrderLookup = false
+      state.failWebhookUpdate = true
+      const ignored = event('customer.created')
+      assert.equal((await post(ignored, { 'stripe-signature': sign(ignored) })).status, 500, 'failed webhook_events update must not acknowledge 200')
+    } finally {
+      state.webhookClaimResult = undefined
+      state.failOrderLookup = false
+      state.failWebhookUpdate = false
+    }
   })
 })
 

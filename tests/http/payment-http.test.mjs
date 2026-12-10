@@ -41,7 +41,7 @@ before(async () => {
   stack = await startStack({}, state) // Stripe deliberately NOT configured
 })
 after(async () => { await stack?.stop() })
-beforeEach(() => { state.failStorage = false; state.failProofInsert = false; state.rpcError = null; state.orderTotal = 1000; state.proofs.length = 0; state.objects.clear() })
+beforeEach(() => { state.failStorage = false; state.failProofInsert = false; state.proofRpcError = null; state.rpcError = null; state.orderTotal = 1000; state.proofs.length = 0; state.objects.clear() })
 
 describe('JazzCash payment proof upload', () => {
   test('anonymous upload is refused', async () => {
@@ -68,7 +68,7 @@ describe('JazzCash payment proof upload', () => {
       assert.equal(state.proofs.at(-1).customer_id, c.id)
       assert.equal(state.proofs.at(-1).order_id, orderId)
       assert.equal(state.proofs.at(-1).size_bytes, bytes.length)
-      assert.equal(rpcCalls(from, 'mark_proof_submitted').length, 1)
+      assert.equal(rpcCalls(from, 'register_payment_proof').length, 1)
     }
   })
 
@@ -118,18 +118,26 @@ describe('JazzCash payment proof upload', () => {
     assert.equal(r.status, 502)
     assert.ok(!/received|submitted/i.test((await r.json()).error || ''))
     assert.equal(state.proofs.length, 0)
-    assert.equal(rpcCalls(from, 'mark_proof_submitted').length, 0, 'payment must not move to proof_submitted')
+    assert.equal(rpcCalls(from, 'register_payment_proof').length, 0, 'payment must not move to proof_submitted')
   })
 
-  test('database failure after storing -> the stored object is deleted and an error is returned', async () => {
+  test('database failure or atomic max-proof rejection after storing -> stored object is deleted and error is returned', async () => {
     const c = mkCustomer(); const o = mkOrder(c)
     state.failProofInsert = true
     const from = stack.mock.log.length
     const r = await upload(o, c.cookie, PNG())
     assert.ok(r.status >= 500, String(r.status))
-    assert.equal(state.objects.size, 0, 'orphan file cleaned up')
+    assert.equal(state.objects.size, 0, 'orphan file cleaned up on DB error')
     assert.ok(logFrom(from).some((e) => e.method === 'DELETE' && e.path === '/storage/v1/object/payment-proofs'))
-    assert.equal(rpcCalls(from, 'mark_proof_submitted').length, 0)
+
+    // Concurrent max-proof rejection from register_payment_proof -> 409 + compensating Storage cleanup
+    state.failProofInsert = false
+    state.proofRpcError = 'ERR:max_proofs_exceeded'
+    const from2 = stack.mock.log.length
+    const r2 = await upload(o, c.cookie, PNG())
+    assert.equal(r2.status, 409)
+    assert.equal(state.objects.size, 0, 'orphan file cleaned up when atomic max_proofs_exceeded fires')
+    assert.ok(logFrom(from2).some((e) => e.method === 'DELETE' && e.path === '/storage/v1/object/payment-proofs'))
   })
 
   test('uploading is rate limited (429)', async () => {

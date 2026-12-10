@@ -115,6 +115,7 @@ export async function applyHardening(pool, { catalog = true, storage = true } = 
   await pool.query(mig('005_financial_core.sql'))
   if (catalog) await pool.query(mig('006_catalog_seed.sql'))
   if (storage) await pool.query(mig('007_storage_payment_proofs.sql'))
+  await pool.query(mig('008_review_followups.sql'))
 }
 
 export async function createFullDatabase(cluster, suffix) {

@@ -154,7 +154,8 @@ export const subscriptionUpdateSchema = z
 export const paymentActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('verify'), received_amount: z.number().min(0).max(10_000_000).optional() }).strict(),
   z.object({ action: z.literal('reject'), reason: z.string().trim().min(5).max(300) }).strict(),
-  z.object({ action: z.literal('refund'), reason: z.string().trim().min(5).max(300) }).strict(),
+  z.object({ action: z.literal('request_refund'), reason: z.string().trim().min(5).max(300), expected_amount: z.number().min(0).max(10_000_000).optional() }).strict(),
+  z.object({ action: z.literal('complete_refund'), refund_reference: z.string().trim().max(120).optional(), confirmed_amount: z.number().min(0).max(10_000_000).optional() }).strict(),
 ])
 
 export const fulfilmentSchema = z

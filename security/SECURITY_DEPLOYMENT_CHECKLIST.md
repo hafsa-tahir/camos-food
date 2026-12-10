@@ -32,7 +32,7 @@ Legend: **[BEFORE]** must be finished before production deployment. **[AFTER]** 
 
 ## 3. [BEFORE] Test the migrations on staging
 In the SQL editor of the **staging** project, in this order: `004_security_foundation.sql`, `005_financial_core.sql`,
-then (see §3a) `006_catalog_seed.sql`, then `007_storage_payment_proofs.sql`. Each file is re-runnable.
+then (see §3a) `006_catalog_seed.sql`, then `007_storage_payment_proofs.sql`, then `008_review_followups.sql`. Each file is re-runnable.
 Then verify (all must hold):
 * `SELECT count(*) FROM public.customers;` equals the pre-flight count; customer ids unchanged.
 * Credit total unchanged: `SELECT sum(account_credit) FROM customers;` equals pre-flight, and
@@ -95,13 +95,16 @@ confirmation off to make testing easier.
 *Authentication → URL Configuration*: **Site URL** = your production origin. **Redirect URLs**: add
 `https://<your-domain>/auth/callback` (and the staging equivalent on the staging project). Remove wildcards you do not need.
 
-## 10. [BEFORE] Configure private payment-proof storage
-Run `007_storage_payment_proofs.sql`, then *Storage* → bucket `payment-proofs` must show **Private**, with **no
-policies** listed for it. The app uploads and reads proofs only through the server (service role) and gives admins
-60-second signed links. Do not make the bucket public and do not add public policies.
+## 10. [BEFORE] Configure & verify private payment-proof storage
+Run `007_storage_payment_proofs.sql`, then run read-only `scripts/storage-policy-preflight.sql` in the SQL Editor.
+Confirm `payment-proofs` is **Private** AND that **no broad `storage.objects` policy** (even one that does not name
+`payment-proofs`) can match it. Do not delete unrelated bucket policies — scope them to their own `bucket_id`.
+On staging, verify all 7 checks: anonymous access denied, customer direct Storage access denied, cross-customer access
+denied, unauthorized signed-URL generation denied, server-mediated proof upload succeeds, authorized admin signed URL
+succeeds, and the signed URL expires after 60 seconds.
 Retention: delete proofs after the dispute window (e.g. 90 days) with a manual SQL + storage clean-up; abandoned
-uploads (an upload whose database record failed is deleted immediately by the app; leftovers can be found with
-`SELECT name FROM storage.objects WHERE bucket_id='payment-proofs' AND name NOT IN (SELECT storage_path FROM payment_proofs);`).
+uploads (an upload whose database registration failed is deleted immediately by the app) can be audited with
+`SELECT name FROM storage.objects WHERE bucket_id='payment-proofs' AND name NOT IN (SELECT storage_path FROM payment_proofs);`.
 
 ## 11. [BEFORE] Confirm coupon and reward business rules
 Open `COUPON_AND_REWARD_RULES.md`, answer the 9 decisions, and note where each is implemented (table at the end).
@@ -120,7 +123,7 @@ Run `npm run test:all` locally (must be green), then on the staging deployment c
 * Stripe only if enabled: test-mode checkout + `stripe events resend` replay.
 
 ## 13. [BEFORE] Safely apply production migrations
-1. Backup (step 1) done minutes ago.  2. Quiet hour.  3. SQL editor, in order: `004` → `005` → `006` (checked, §3a) → `007`.
+1. Backup (step 1) done minutes ago.  2. Quiet hour.  3. SQL editor, in order: `004` → `005` → `006` (checked, §3a) → `007` (verify with `scripts/storage-policy-preflight.sql`) → `008`.
 4. Run the same verification queries as §3 and compare to the pre-flight output.
 5. Migration failure? Each file is one logical unit; fix the error and re-run it (they are re-runnable). Do **not**
    restore the old policies or `increment_credit` (those are the vulnerabilities); roll forward instead.

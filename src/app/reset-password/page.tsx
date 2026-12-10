@@ -9,6 +9,8 @@ export default function ResetPasswordPage() {
   const router = useRouter()
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [needsCurrent, setNeedsCurrent] = useState(false)
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -22,11 +24,16 @@ export default function ResetPasswordPage() {
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({
+          password,
+          ...(currentPassword ? { current_password: currentPassword } : {}),
+        }),
       })
       const data = await res.json()
-      if (!res.ok) toast.error(data.error || 'Could not update password.')
-      else {
+      if (!res.ok) {
+        if (data.code === 'current_password_required') setNeedsCurrent(true)
+        toast.error(data.error || 'Could not update password.')
+      } else {
         toast.success('Password updated. You are signed in.')
         router.push('/orders')
         router.refresh()
@@ -50,6 +57,17 @@ export default function ResetPasswordPage() {
         </div>
         <div className="bg-white rounded-3xl p-8 border-2 border-[#C7230F]/20 shadow-md">
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            {needsCurrent && (
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+                placeholder="Current password"
+                className="w-full p-4 rounded-2xl border-2 border-[#C7230F]/20 bg-[#FFFFEF] text-sm font-bold text-[#C7230F] outline-none focus:border-[#C7230F]"
+              />
+            )}
             <input
               type="password"
               value={password}

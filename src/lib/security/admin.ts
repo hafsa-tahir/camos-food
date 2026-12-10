@@ -56,7 +56,12 @@ export async function checkAdmin(): Promise<AdminCheck> {
       return { status: 'error' }
     }
     if (!admin || !admin.is_active) {
-      await writeAudit({ actorId: user.id, action: 'admin.access_denied', resourceType: 'admin_area' })
+      // Throttle repeated unauthorized audit entries per user (3 per 5 min) so a non-admin
+      // cannot flood the append-only admin_audit_logs table while still recording bursts.
+      const auditAllowed = await enforceRateLimit(RATE_RULES.adminDeniedAudit, user.id, false)
+      if (auditAllowed.ok) {
+        await writeAudit({ actorId: user.id, action: 'admin.access_denied', resourceType: 'admin_area' })
+      }
       return { status: 'forbidden' }
     }
 

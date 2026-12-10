@@ -17,6 +17,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   proof_submitted: 'Payment proof received',
   under_review: 'Payment under review',
   verified: 'Payment verified',
+  refund_pending: 'Refund requested',
   failed: 'Payment failed',
   rejected: 'Payment rejected',
   cancelled: 'Cancelled',

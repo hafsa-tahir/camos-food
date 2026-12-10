@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 const sql = (f) => readFileSync(new URL(`../../supabase/migrations/${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const m4 = sql('004_security_foundation.sql')
 const m5 = sql('005_financial_core.sql')
+const m8 = sql('008_review_followups.sql')
 const has = (text, needle, label) => assert.ok(text.includes(needle), `missing: ${label}`)
 
 describe('migration integrity (authoritative files, not copies)', () => {
@@ -52,7 +53,7 @@ describe('migration integrity (authoritative files, not copies)', () => {
     has(m4, 'REVOKE ALL ON public.admin_users FROM PUBLIC, anon, authenticated;', 'admin_users revoked')
   })
   test('SECURITY DEFINER functions all pin search_path', () => {
-    for (const [name, text] of [['004', m4], ['005', m5]]) {
+    for (const [name, text] of [['004', m4], ['005', m5], ['008', m8]]) {
       const blocks = text.split(/CREATE OR REPLACE FUNCTION/).slice(1)
       for (const b of blocks) {
         const header = b.split('$$')[0]
@@ -60,8 +61,19 @@ describe('migration integrity (authoritative files, not copies)', () => {
       }
     }
   })
+  test('008 follow-up RPCs: two-step refunds, atomic proof/coupon limits, webhook claiming, service_role-only grants', () => {
+    has(m8, 'CREATE TABLE IF NOT EXISTS public.payment_refunds', 'payment_refunds table')
+    has(m8, 'REVOKE ALL ON public.payment_refunds FROM PUBLIC, anon, authenticated;', 'payment_refunds revoked')
+    has(m8, "RAISE EXCEPTION 'ERR:stripe_refund_requires_provider_confirmation';", 'Stripe refund provider check')
+    has(m8, "RAISE EXCEPTION 'ERR:use_two_step_refund';", 'single-step refund disabled')
+    has(m8, 'SELECT * INTO v_order FROM public.orders WHERE id = p_order AND customer_id = p_customer FOR UPDATE;', 'atomic proof order lock')
+    has(m8, 'PERFORM 1 FROM public.customers WHERE id = p_owner FOR UPDATE;', 'atomic coupon owner lock')
+    has(m8, "PERFORM pg_advisory_xact_lock(hashtextextended(p_provider || ':' || p_event_id, 0));", 'webhook claim advisory lock')
+    has(m8, "EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);", '008 service_role grants')
+    assert.ok(!/GRANT EXECUTE ON FUNCTION[^;]*TO[^;]*(authenticated|anon|PUBLIC)/i.test(m8.replace(/REVOKE[^;]*;/g, '')), 'no GRANT EXECUTE to anon/authenticated/PUBLIC in 008')
+  })
   test('no leftover mutation fixtures anywhere in the repository sources', () => {
-    for (const f of ['004_security_foundation.sql', '005_financial_core.sql', '006_catalog_seed.sql', '007_storage_payment_proofs.sql']) {
+    for (const f of ['004_security_foundation.sql', '005_financial_core.sql', '006_catalog_seed.sql', '007_storage_payment_proofs.sql', '008_review_followups.sql']) {
       assert.ok(!/--\s*(MUTATION|MUTANT)|TODO: remove/i.test(sql(f)), `${f} contains a mutation marker`)
     }
   })

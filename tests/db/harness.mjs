@@ -34,6 +34,7 @@ export async function createDb({ withCatalogSeed = false } = {}) {
   await db.exec(mig('003_add_weekly_subscriptions.sql').replace(/NOTIFY pgrst, 'reload schema';/, ''))
   await db.exec(mig('004_security_foundation.sql'))
   await db.exec(mig('005_financial_core.sql'))
+  await db.exec(mig('008_review_followups.sql'))
   if (withCatalogSeed) await db.exec(mig('006_catalog_seed.sql'))
   return db
 }

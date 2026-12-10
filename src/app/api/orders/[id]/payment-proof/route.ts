@@ -9,11 +9,24 @@ const MAX_PROOFS_PER_ORDER = 3
 
 /**
  * Customer uploads the JazzCash screenshot for THEIR OWN order into a PRIVATE bucket.
- * The success response is returned only after the file is stored, verified to exist, recorded in
- * the database and the order has moved to "proof_submitted". Anything less is an error.
+ * Flow:
+ *  1. Auth, rate-limit, file size & magic-byte validation, fast pre-flight order/count check.
+ *  2. Upload to private bucket + confirm object exists.
+ *  3. Atomic DB transaction register_payment_proof(): locks the order row FOR UPDATE, re-enforces
+ *     max proof count under concurrency, inserts payment_proofs, and transitions payment_status to
+ *     "proof_submitted". If this fails, the uploaded Storage object is removed (compensating cleanup).
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   let uploadedPath: string | null = null
+  const cleanupStorage = async (service: Awaited<ReturnType<typeof createServiceClient>>, path: string) => {
+    try {
+      const { error } = await service.storage.from(PAYMENT_PROOF_BUCKET).remove([path])
+      if (error) console.error('[proof] compensating storage cleanup failed:', path, error.message.slice(0, 120))
+    } catch (e) {
+      console.error('[proof] compensating storage cleanup threw:', path, e instanceof Error ? e.message : 'unknown')
+    }
+  }
+
   try {
     const { id: orderId } = await params
     if (!/^[0-9a-f-]{36}$/i.test(orderId)) return apiError('Order not found.', 404)
@@ -45,7 +58,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!type) return apiError('Only JPG, PNG or WebP images are accepted.', 415)
 
     const service = await createServiceClient()
-    // Ownership is checked explicitly because the service client bypasses RLS.
+    // Fast pre-flight check (authoritative lock + re-check happens inside register_payment_proof).
     const { data: order, error: orderError } = await service
       .from('orders')
       .select('id, customer_id, payment_method, payment_status')
@@ -57,8 +70,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (order.payment_method !== 'jazzcash') return apiError('This order does not use JazzCash.', 409)
     if (!['pending', 'proof_submitted'].includes(order.payment_status)) return apiError('Payment proof can no longer be submitted for this order.', 409)
 
-    const { count } = await service.from('payment_proofs').select('id', { count: 'exact', head: true }).eq('order_id', orderId)
-    if ((count || 0) >= MAX_PROOFS_PER_ORDER) return apiError('Too many proof images were already uploaded for this order.', 409)
+    const { count, error: countError } = await service
+      .from('payment_proofs')
+      .select('id', { count: 'exact', head: true })
+      .eq('order_id', orderId)
+    if (countError) return mapDbError(countError)
+    if ((count ?? 0) >= MAX_PROOFS_PER_ORDER) return apiError('Too many proof images were already uploaded for this order.', 409)
 
     const path = buildProofPath(userId, orderId, randomUUID(), type.ext)
     const { error: uploadError } = await service.storage.from(PAYMENT_PROOF_BUCKET).upload(path, bytes, {
@@ -72,33 +89,41 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     uploadedPath = path
 
-    // Verify the object really exists before claiming success.
+    // Verify the object really exists before recording it in the database.
     const dir = path.slice(0, path.lastIndexOf('/'))
     const name = path.slice(path.lastIndexOf('/') + 1)
     const { data: listed, error: listError } = await service.storage.from(PAYMENT_PROOF_BUCKET).list(dir, { search: name })
     if (listError || !listed?.some((o) => o.name === name)) {
-      await service.storage.from(PAYMENT_PROOF_BUCKET).remove([path])
+      await cleanupStorage(service, path)
+      uploadedPath = null
       return apiError('We could not confirm your screenshot was stored. Please try again.', 502)
     }
 
+    // Atomic transactional registration: locks the order row, enforces max_proofs under concurrency,
+    // inserts payment_proofs, and transitions order/transaction/subscription states together.
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const { error: insertError } = await service.from('payment_proofs').insert({
-      order_id: orderId, customer_id: userId, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, sha256,
+    const { error: rpcError } = await service.rpc('register_payment_proof', {
+      p_order: orderId,
+      p_customer: userId,
+      p_storage_path: path,
+      p_mime_type: type.mime,
+      p_size_bytes: bytes.length,
+      p_sha256: sha256,
+      p_max_proofs: MAX_PROOFS_PER_ORDER,
     })
-    if (insertError) {
-      await service.storage.from(PAYMENT_PROOF_BUCKET).remove([path])
-      return mapDbError(insertError)
+    if (rpcError) {
+      await cleanupStorage(service, path)
+      uploadedPath = null
+      return mapDbError(rpcError)
     }
 
-    const { error: stateError } = await service.rpc('mark_proof_submitted', { p_order: orderId, p_customer: userId })
-    if (stateError) return mapDbError(stateError)
-
+    uploadedPath = null // committed in DB
     return jsonNoStore({ message: 'Payment proof received. We will verify your payment shortly.', data: { order_id: orderId, payment_status: 'proof_submitted' } })
   } catch (err) {
     if (uploadedPath) {
       try {
         const service = await createServiceClient()
-        await service.storage.from(PAYMENT_PROOF_BUCKET).remove([uploadedPath])
+        await cleanupStorage(service, uploadedPath)
       } catch {
         // best effort cleanup; orphan cleanup procedure is documented
       }

@@ -309,11 +309,22 @@ describe('E. Coupons, referral rewards and settlement', () => {
     await db.query('SELECT public.settle_order_payment($1,$2,NULL,NULL)', [r.order_id, admin.id])
     assert.equal(await balance(owner.id), 200)
     await assert.rejects(db.query("SELECT public.cancel_order_unpaid($1,$2,'x','cancelled')", [r.order_id, admin.id]), /ERR:use_refund/)
-    await assert.rejects(db.query("SELECT public.refund_order($1,$2,'x')", [r.order_id, friend.id]), /ERR:not_admin/)
-    await db.query("SELECT public.refund_order($1,$2,'customer refunded in cash')", [r.order_id, admin.id])
+    await assert.rejects(db.query("SELECT public.refund_order($1,$2,'x')", [r.order_id, admin.id]), /ERR:use_two_step_refund/)
+    await assert.rejects(db.query("SELECT public.request_refund($1,$2,'not an admin',NULL)", [r.order_id, friend.id]), /ERR:not_admin/)
+    await assert.rejects(db.query("SELECT public.complete_refund($1,$2,'REF-1',NULL,FALSE)", [r.order_id, admin.id]), /ERR:refund_not_requested/)
+
+    // Step 1: request refund -> moves to refund_pending; rewards & credit are NOT reversed until funds are confirmed returned
+    await db.query("SELECT public.request_refund($1,$2,'customer requested cash refund',NULL)", [r.order_id, admin.id])
+    assert.equal((await one('SELECT payment_status FROM public.orders WHERE id=$1', [r.order_id])).payment_status, 'refund_pending')
+    assert.equal(await balance(owner.id), 200, 'reward stays until refund completion')
+    assert.equal(await balance(friend.id), 0, 'spent credit stays until refund completion')
+
+    // Step 2: complete refund -> reverses reward & returns spent credit; idempotent on repeat
+    await db.query("SELECT public.complete_refund($1,$2,'CASH-RCPT-1',NULL,FALSE)", [r.order_id, admin.id])
+    assert.equal((await one('SELECT payment_status FROM public.orders WHERE id=$1', [r.order_id])).payment_status, 'refunded')
     assert.equal(await balance(owner.id), 0, 'reward reversed')
     assert.equal(await balance(friend.id), 100, 'spent credit returned')
-    await db.query("SELECT public.refund_order($1,$2,'again')", [r.order_id, admin.id]) // idempotent
+    await db.query("SELECT public.complete_refund($1,$2,'CASH-RCPT-1',NULL,FALSE)", [r.order_id, admin.id]) // idempotent
     assert.equal(await balance(friend.id), 100)
 
     // Owner already spent the reward -> not reversed, flagged, balance stays >= 0.
@@ -324,9 +335,18 @@ describe('E. Coupons, referral rewards and settlement', () => {
     await db.query('SELECT public.settle_order_payment($1,$2,NULL,NULL)', [r2.order_id, admin.id])
     await createOrder(db, owner2.id, { items: [{ key: p, qty: 1 }], credit: 200 }) // owner spends the 200 reward
     assert.equal(await balance(owner2.id), 0)
-    await db.query("SELECT public.refund_order($1,$2,'refund')", [r2.order_id, admin.id])
+    await db.query("SELECT public.request_refund($1,$2,'refund after reward spent',NULL)", [r2.order_id, admin.id])
+    await db.query("SELECT public.complete_refund($1,$2,'CASH-RCPT-2',NULL,FALSE)", [r2.order_id, admin.id])
     assert.equal(await balance(owner2.id), 0)
     assert.equal((await one('SELECT reward_reversal_status s FROM public.coupon_redemptions WHERE order_id=$1', [r2.order_id])).s, 'needs_owner_review')
+
+    // Stripe order: manual completion without provider confirmation is refused
+    const sOrder = await createOrder(db, friend2.id, { items: [{ key: p, qty: 1 }], method: 'stripe' })
+    await db.query('SELECT public.settle_order_payment($1,NULL,$2,NULL)', [sOrder.order_id, 'cs_test_1'])
+    await db.query("SELECT public.request_refund($1,$2,'stripe refund requested',NULL)", [sOrder.order_id, admin.id])
+    await assert.rejects(db.query("SELECT public.complete_refund($1,$2,'manual-ref',NULL,FALSE)", [sOrder.order_id, admin.id]), /ERR:stripe_refund_requires_provider_confirmation/)
+    await db.query("SELECT public.complete_refund($1,NULL,'ch_refunded_1',1000,TRUE)", [sOrder.order_id])
+    assert.equal((await one('SELECT payment_status FROM public.orders WHERE id=$1', [sOrder.order_id])).payment_status, 'refunded')
   })
 })
 

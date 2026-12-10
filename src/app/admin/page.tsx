@@ -646,11 +646,26 @@ export default function AdminDashboardPage() {
     await callPayment(o.id, { action: 'reject', reason: reason.trim() })
   }
 
-  const refundOrder = async (o: Order) => {
-    const reason = window.prompt('Reason for refunding this order (audit log, min 5 characters)')
+  const requestRefund = async (o: Order) => {
+    const reason = window.prompt('Reason for requesting a refund (audit log, min 5 characters)')
     if (!reason || reason.trim().length < 5) return toast.error('A reason of at least 5 characters is required.')
-    if (!confirm(`Refund order #${o.id.slice(0, 8)}? Rewards and credit will be adjusted. You must return the cash yourself.`)) return
-    await callPayment(o.id, { action: 'refund', reason: reason.trim() })
+    if (!confirm(`Request refund of PKR ${o.total} for order #${o.id.slice(0, 8)}? The order will move to Refund Pending until funds are returned and confirmed.`)) return
+    await callPayment(o.id, { action: 'request_refund', reason: reason.trim(), expected_amount: Number(o.total) })
+  }
+
+  const completeRefund = async (o: Order) => {
+    const ref = window.prompt(
+      o.payment_method === 'jazzcash'
+        ? 'Enter the JazzCash refund transaction ID proving funds were returned (min 4 characters):'
+        : 'Enter a refund reference / receipt note (optional for cash):'
+    )
+    if (ref === null) return
+    if (o.payment_method === 'jazzcash' && ref.trim().length < 4) return toast.error('A JazzCash refund transaction reference is required.')
+    const amtInput = window.prompt(`Confirm the exact amount returned to the customer (expected: PKR ${o.total}):`, String(o.total))
+    if (amtInput === null) return
+    const confirmed = Number(amtInput)
+    if (!Number.isFinite(confirmed) || confirmed < 0) return toast.error('Enter a valid amount.')
+    await callPayment(o.id, { action: 'complete_refund', ...(ref.trim() ? { refund_reference: ref.trim() } : {}), confirmed_amount: confirmed })
   }
 
   const viewProof = async (orderId: string) => {
@@ -1198,7 +1213,7 @@ export default function AdminDashboardPage() {
                             View proof ({o.payment_proofs?.[0]?.count ?? 0})
                           </button>
                         )}
-                        {o.payment_method !== 'stripe' && !['verified', 'refunded', 'cancelled', 'rejected', 'failed'].includes(o.payment_status || '') && (
+                        {o.payment_method !== 'stripe' && !['verified', 'refund_pending', 'refunded', 'cancelled', 'rejected', 'failed'].includes(o.payment_status || '') && (
                           <>
                             <button type="button" onClick={() => verifyPayment(o)} className="px-3 py-1.5 rounded-xl border-none font-black text-[11px] uppercase tracking-wider cursor-pointer bg-emerald-700 text-white">
                               Verify payment
@@ -1209,8 +1224,13 @@ export default function AdminDashboardPage() {
                           </>
                         )}
                         {o.payment_status === 'verified' && (
-                          <button type="button" onClick={() => refundOrder(o)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-red-50 text-red-700 border-red-200">
-                            Refund
+                          <button type="button" onClick={() => requestRefund(o)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-red-50 text-red-700 border-red-200">
+                            Request refund
+                          </button>
+                        )}
+                        {o.payment_status === 'refund_pending' && o.payment_method !== 'stripe' && (
+                          <button type="button" onClick={() => completeRefund(o)} className="px-3 py-1.5 rounded-xl border font-black text-[11px] uppercase tracking-wider cursor-pointer bg-amber-50 text-amber-800 border-amber-300">
+                            Confirm refund sent
                           </button>
                         )}
                       </div>
