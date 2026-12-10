@@ -28,6 +28,7 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS deal_discount           NUMERIC(12,2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS credit_applied          NUMERIC(12,2) NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS idempotency_key         TEXT,
+  ADD COLUMN IF NOT EXISTS request_hash            TEXT,
   ADD COLUMN IF NOT EXISTS payment_reference       TEXT,
   ADD COLUMN IF NOT EXISTS payment_verified_at     TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS payment_verified_by     UUID,
@@ -339,6 +340,7 @@ DECLARE
   v_redemption_id   UUID;
   v_customer        public.customers%ROWTYPE;
   v_method          TEXT := lower(coalesce(p_payment_method, ''));
+  v_hash            TEXT;
   v_max_lines CONSTANT INTEGER := 30;
   v_max_qty   CONSTANT INTEGER := 20;
 BEGIN
@@ -348,9 +350,26 @@ BEGIN
   END IF;
   IF v_method NOT IN ('cod','jazzcash','stripe') THEN RAISE EXCEPTION 'ERR:invalid_payment_method'; END IF;
 
+  -- Serialise every attempt that shares (customer, idempotency key) so a concurrent
+  -- duplicate waits for the first to commit and then REPLAYS instead of failing on
+  -- coupon/credit locks it would otherwise find already taken.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_customer::text || ':' || p_idempotency_key, 0));
+
+
+  -- Fingerprint of the material request contents (order-insensitive for items).
+  v_hash := md5(concat_ws('|',
+    COALESCE((SELECT jsonb_agg(x ORDER BY x->>'key')::text FROM jsonb_array_elements(
+      CASE WHEN jsonb_typeof(p_items) = 'array' THEN p_items ELSE '[]'::jsonb END) x), ''),
+    v_method, COALESCE(upper(trim(p_coupon_code)), ''), COALESCE(p_deal_id::text, ''),
+    COALESCE(round(p_credit_requested, 2)::text, '0'), COALESCE(p_address, ''), COALESCE(p_notes, ''),
+    COALESCE(upper(trim(p_payment_reference)), '')));
+
   -- Idempotent replay: same customer + same key => original result.
   SELECT * INTO v_existing FROM public.orders WHERE customer_id = p_customer AND idempotency_key = p_idempotency_key;
   IF FOUND THEN
+    IF v_existing.request_hash IS NOT NULL AND v_existing.request_hash <> v_hash THEN
+      RAISE EXCEPTION 'ERR:idempotency_conflict';
+    END IF;
     RETURN jsonb_build_object('order_id', v_existing.id, 'subtotal', v_existing.subtotal, 'discount', v_existing.discount_amount,
       'credit_applied', v_existing.credit_applied, 'total', v_existing.total, 'payment_method', v_existing.payment_method,
       'payment_status', v_existing.payment_status, 'replayed', TRUE);
@@ -452,11 +471,11 @@ BEGIN
   IF v_total = 0 THEN v_method := 'credit'; END IF;
 
   INSERT INTO public.orders (customer_id, coupon_id, deal_id, subtotal, discount_amount, total, delivery_address, notes,
-    payment_method, payment_status, fulfilment_status, coupon_discount, deal_discount, credit_applied, idempotency_key, payment_reference, status)
+    payment_method, payment_status, fulfilment_status, coupon_discount, deal_discount, credit_applied, idempotency_key, payment_reference, status, request_hash)
   VALUES (p_customer, CASE WHEN v_coupon.id IS NOT NULL THEN v_coupon.id END, p_deal_id, v_subtotal,
     v_deal_discount + v_coupon_discount + v_credit, v_total, left(p_address, 500), left(p_notes, 1000),
     v_method, 'pending', 'placed', v_coupon_discount, v_deal_discount, v_credit, p_idempotency_key,
-    CASE WHEN v_method = 'jazzcash' THEN upper(trim(p_payment_reference)) END, 'pending')
+    CASE WHEN v_method = 'jazzcash' THEN upper(trim(p_payment_reference)) END, 'pending', v_hash)
   ON CONFLICT (customer_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
   RETURNING id INTO v_order_id;
 
@@ -779,6 +798,24 @@ BEGIN
   ] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
+  END LOOP;
+END $$;
+
+-- ------------------------------------------------------------
+-- 12. Trigger functions are not part of the API surface. PostgreSQL only checks EXECUTE at
+--     CREATE TRIGGER time, so revoking from API roles does not stop triggers firing, but it
+--     removes them (incl. the SECURITY DEFINER audit trigger) from the callable RPC surface.
+-- ------------------------------------------------------------
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prorettype = 'trigger'::regtype
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.sig);
   END LOOP;
 END $$;
 

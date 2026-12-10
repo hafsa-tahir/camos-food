@@ -225,7 +225,9 @@ SET customer_id = c.id
 FROM public.customers c
 WHERE ws.customer_id IS NULL
   AND ws.email IS NOT NULL
-  AND lower(ws.email) = lower(c.email);
+  AND lower(ws.email) = lower(c.email)
+  -- Ambiguity guard: attach only when exactly ONE customer owns that address.
+  AND (SELECT count(*) FROM public.customers c2 WHERE lower(c2.email) = lower(ws.email)) = 1;
 
 CREATE OR REPLACE VIEW public.weekly_subscriptions_needing_review AS
   SELECT id, user_name, email, package_plan, status, created_at
