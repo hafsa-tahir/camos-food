@@ -4,8 +4,10 @@
 import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 
-const mig = (name) => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')
+const mig = (name) =>
+  process.env.CAMOS_MIGRATIONS_DIR ? readFileSync(join(process.env.CAMOS_MIGRATIONS_DIR, name), 'utf8') : readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')
 
 const SHIM = `
 CREATE ROLE anon NOLOGIN;

@@ -17,7 +17,9 @@ import { randomUUID } from 'node:crypto'
 const USER = 'camos_test_admin'
 const PASSWORD = 'camos_test_pw_' + randomUUID().slice(0, 8)
 
-export const mig = (name) => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')
+// CAMOS_MIGRATIONS_DIR lets scripts/mutation-check.mjs run the suites against a MODIFIED COPY of the SQL;
+export const mig = (name) =>
+  process.env.CAMOS_MIGRATIONS_DIR ? readFileSync(join(process.env.CAMOS_MIGRATIONS_DIR, name), 'utf8') : readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')
 
 export function assertSafeTarget({ host, database }) {
   if (host !== '127.0.0.1') throw new Error('SAFETY: integration tests may only target 127.0.0.1')
@@ -39,8 +41,16 @@ export async function startCluster() {
   const dir = mkdtempSync(join(tmpdir(), 'camos-pg-'))
   const port = await freePort()
   const server = new EmbeddedPostgres({ databaseDir: dir, user: USER, password: PASSWORD, port, persistent: false, onLog: () => {}, onError: () => {} })
-  await server.initialise()
-  await server.start()
+  // Only the cluster created here is ever stopped. Its data directory lives in a private temp folder.
+  process.once('exit', () => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ } })
+  try {
+    await server.initialise()
+    await server.start()
+  } catch (err) {
+    try { await server.stop() } catch { /* not started */ }
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+    throw err
+  }
   const cluster = {
     port,
     dir,

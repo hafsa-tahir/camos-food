@@ -37,11 +37,19 @@ async function visit(path, { viewport = 'desktop', cookie } = {}) {
   const csp = []
   const consoleErrors = []
   const failed = []
+  const apiHits = {}
   await page.addInitScript(() => {
     window.__csp = []
     document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(`${e.violatedDirective} <- ${e.blockedURI || 'inline'}`))
   })
   page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()))
+  page.on('request', (r) => {
+    const u = r.url()
+    if (u.startsWith(APP_URL + '/api/')) {
+      const p = u.slice(APP_URL.length)
+      apiHits[p] = (apiHits[p] || 0) + 1
+    }
+  })
   page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure()?.errorText}`))
   // 'load' + a settle delay instead of 'networkidle': some pages never read the body of a 401 fetch, which Chrome keeps open.
   const response = await page.goto(APP_URL + path, { waitUntil: 'load' })
@@ -56,7 +64,7 @@ async function visit(path, { viewport = 'desktop', cookie } = {}) {
   }
   const finalUrl = page.url()
   await ctx.close()
-  return { status: response?.status(), csp, consoleErrors, failed, html, overflowX, finalUrl }
+  return { status: response?.status(), csp, consoleErrors, failed, apiHits, html, overflowX, finalUrl }
 }
 
 before(async () => {
@@ -66,18 +74,21 @@ before(async () => {
   browser = await chromium.launch({ executablePath: CHROME, headless: true })
 })
 after(async () => {
-  await browser?.close()
-  await stack?.stop()
+  try { await browser?.close() } finally { await stack?.stop() }
 })
 
 for (const viewport of Object.keys(VIEWPORTS)) {
   describe(`public pages (${viewport})`, () => {
-    for (const path of ['/', '/menu', '/deals', '/cart', '/login', '/signup', '/forgot-password', '/favorites', '/coupons']) {
-      test(`${path}: renders, no admin link, no CSP violation`, async () => {
+    for (const path of ['/', '/menu', '/deals', '/cart', '/login', '/signup', '/forgot-password', '/favorites', '/coupons', '/orders', '/diet']) {
+      test(`${path}: renders, no admin link, no CSP violation, no hydration/request loop`, async () => {
         const r = await visit(path, { viewport })
         assert.equal(r.status, 200, `${path} status`)
         assert.ok(!/href="\/admin/.test(r.html), 'admin link present')
         assert.deepEqual(r.csp, [], `CSP violations on ${path}: ${r.csp.join(' | ')}`)
+        const hydration = r.consoleErrors.filter((e) => /hydrat|did not match|Minified React error|Maximum update depth/i.test(e))
+        assert.deepEqual(hydration, [], `React/hydration errors on ${path}: ${hydration.join(' | ')}`)
+        const loops = Object.entries(r.apiHits).filter(([, c]) => c > 3)
+        assert.deepEqual(loops, [], `Possible repeated API loop on ${path}: ${JSON.stringify(loops)}`)
         if (viewport === 'mobile') assert.ok(r.overflowX <= 1, `horizontal overflow of ${r.overflowX}px on mobile ${path}`)
       })
     }

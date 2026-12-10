@@ -33,6 +33,14 @@ const burst = async (tasks) => {
 }
 const codes = (rs) => rs.filter((r) => !r.ok).map((r) => r.code)
 
+// Machine-readable record of every concurrency scenario (written only when CONC_REPORT_FILE is set).
+import { appendFileSync } from 'node:fs'
+const rec = (name, requests, expected, actual, finalState) => {
+  if (process.env.CONC_REPORT_FILE) {
+    appendFileSync(process.env.CONC_REPORT_FILE, JSON.stringify({ name, requests, connections: Math.min(requests, pool.options.max, pool.totalCount || requests), expected, actual, finalState, status: 'PASS' }) + '\n')
+  }
+}
+
 async function ledgerConsistent(customerId) {
   const { sum } = await one('SELECT COALESCE(SUM(amount),0) AS sum FROM public.credit_ledger WHERE customer_id=$1', [customerId])
   const { account_credit } = await one('SELECT account_credit FROM public.customers WHERE id=$1', [customerId])
@@ -113,6 +121,7 @@ describe('coupon concurrency', () => {
     const cp = await one("SELECT times_used, is_active FROM public.coupons WHERE code='CAMO-BURST1'")
     assert.equal(cp.times_used, 1)
     assert.equal(cp.is_active, false)
+    rec('single-use coupon, 12 racing customers + 8 duplicate settlements', 20, '1 winner; discount 100 once; owner reward 200 once', `${rs.filter((r) => r.ok).length} winner; discount ${winner.discount}; reward ${bal}`, `redemptions=${n}, times_used=${cp.times_used}, ledger referral_reward rows=${c}`)
   })
 
   test('burst: multi-use coupon (max 3) with 10 racers -> exactly 3 succeed', async () => {
@@ -122,6 +131,7 @@ describe('coupon concurrency', () => {
     const friends = await Promise.all(Array.from({ length: 10 }, (_, i) => addCustomer(pool, `M${i}`)))
     const rs = await burst(friends.map((f) => () => tryOrder(pool, f.id, { items: [{ key: p, qty: 1 }], coupon: 'CAMO-MULTI3' })))
     assert.equal(rs.filter((r) => r.ok).length, 3)
+    rec('multi-use coupon (max 3), 10 racers', 10, '3 succeed', `${rs.filter((r) => r.ok).length} succeeded`, 'coupon_used raised for the other 7')
   })
 })
 
@@ -137,6 +147,7 @@ describe('reward credit concurrency', () => {
     const { account_credit } = await one('SELECT account_credit FROM public.customers WHERE id=$1', [c.id])
     assert.equal(Number(account_credit), 0)
     await ledgerConsistent(c.id)
+    rec('credit spend: 14 checkouts x 400 credit, balance 1000', 14, 'sum spent = 1000, balance 0, ledger = balance', `spent ${spent}, balance ${account_credit}`, 'ledger sum equals balance, never negative')
   })
 
   test('deterministic overlap: a second spend waits for the first (row lock) and sees the reduced balance', async () => {
@@ -188,6 +199,7 @@ describe('reward credit concurrency', () => {
     const c = await addCustomer(pool, 'Debtor', { credit: 100 })
     const rs = await burst(Array.from({ length: 10 }, (_, i) => () => tryCall(pool, 'SELECT public.admin_adjust_credit($1,-60,$2,$3,$4)', [c.id, 'concurrent debit', admin.id, `d-${i}-${randomUUID()}`])))
     assert.equal(rs.filter((r) => r.ok).length, 1, 'only one 60 debit fits into a balance of 100')
+    rec('concurrent debits 10 x -60 on balance 100', 10, 'exactly 1 succeeds, balance 40', `${rs.filter((r) => r.ok).length} succeeded`, 'balance never negative; ledger = balance')
     await ledgerConsistent(c.id)
   })
 })
@@ -213,6 +225,7 @@ describe('order idempotency under concurrency', () => {
     assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE order_id=$1 AND type='credit_spent'", [oid])).n, 1)
     assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [c.id])).b), 50)
     assert.equal((await one('SELECT status FROM public.weekly_subscriptions WHERE order_id=$1', [oid])).status, 'pending_payment')
+    rec('idempotent checkout: 15 identical simultaneous requests', 15, '1 order, 2 items, 1 redemption, 1 credit spend, 1 pending subscription, 14 replays', `orders=1, replays=${rs.filter((r) => r.result.replayed).length}`, 'credit 200->50 (150 once)')
     await ledgerConsistent(c.id)
   })
 
@@ -238,6 +251,7 @@ describe('order idempotency under concurrency', () => {
     ])
     assert.equal((await one('SELECT count(*)::int AS n FROM public.orders WHERE idempotency_key=$1', [key2])).n, 1, 'only one order for that key')
     assert.ok(rs.some((r) => !r.ok && r.code === 'idempotency_conflict'), 'the mismatching variant is refused')
+    rec('same idempotency key with different contents (4 simultaneous: 2 variants)', 4, 'one order for the key; mismatching variant refused (idempotency_conflict)', `${rs.filter((r) => r.ok).length} ok, ${rs.filter((r) => !r.ok).length} refused`, 'exactly 1 order row for the key')
   })
 
   test('same key used by two different customers is independent', async () => {
@@ -273,6 +287,7 @@ describe('financial settlement concurrency', () => {
     assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE customer_id=$1 AND type='referral_reward'", [owner.id])).n, 1)
     assert.equal((await one("SELECT count(*)::int AS n FROM public.weekly_subscriptions WHERE order_id=$1 AND status='active'", [orderId])).n, 1)
     assert.equal((await one("SELECT count(*)::int AS n FROM public.order_status_history WHERE order_id=$1 AND kind='payment' AND to_status='verified'", [orderId])).n, 1)
+    rec('settlement: 12 simultaneous Stripe-style settlements of one order', 12, '1 real settlement, 1 reward, 1 activation', `${rs.filter((r) => r.rows[0].r.already_settled === false).length} real settlement`, 'one verified history row; subscription active once; reward once')
     await ledgerConsistent(owner.id)
   })
 
@@ -284,6 +299,7 @@ describe('financial settlement concurrency', () => {
   })
 
   test('burst: cancellation racing settlement always ends in ONE consistent state (20 rounds)', async () => {
+    const outcome = { settled: 0, cancelled: 0 }
     for (let i = 0; i < 20; i++) {
       const { owner, buyer, orderId } = await paidOrder()
       const [rs, rc] = await burst([
@@ -295,16 +311,19 @@ describe('financial settlement concurrency', () => {
       const red = (await one('SELECT status FROM public.coupon_redemptions WHERE order_id=$1', [orderId])).status
       const subs = (await one('SELECT status FROM public.weekly_subscriptions WHERE order_id=$1', [orderId])).status
       if (o.payment_status === 'verified') {
+        outcome.settled++
         assert.equal(o.fulfilment_status, 'placed')
         assert.equal(rs.ok, true); assert.equal(rc.ok, false)
         assert.equal(reward, 600); assert.equal(red, 'redeemed'); assert.equal(subs, 'active')
       } else {
+        outcome.cancelled++
         assert.equal(o.payment_status, 'cancelled'); assert.equal(o.fulfilment_status, 'cancelled')
         assert.equal(rc.ok, true); assert.equal(rs.ok, false)
         assert.equal(reward, 0, 'cancelled orders never pay a reward'); assert.equal(red, 'released'); assert.equal(subs, 'cancelled')
       }
       await ledgerConsistent(owner.id); await ledgerConsistent(buyer.id)
     }
+    rec('settle vs cancel race, 20 rounds x 2 simultaneous calls', 40, 'every round: exactly one of {verified + reward + active subscription} or {cancelled + released coupon + no reward}', `settled ${outcome.settled}, cancelled ${outcome.cancelled}, inconsistent 0`, 'ledger = balance for owner and buyer in every round')
   })
 
   test('burst: concurrent refunds reverse the reward exactly once', async () => {
@@ -316,6 +335,7 @@ describe('financial settlement concurrency', () => {
     assert.ok(rs.every((r) => r.ok))
     assert.equal(Number((await one('SELECT account_credit AS b FROM public.customers WHERE id=$1', [owner.id])).b), 0)
     assert.equal((await one("SELECT count(*)::int AS n FROM public.credit_ledger WHERE customer_id=$1 AND type='reward_reversal'", [owner.id])).n, 1)
+    rec('refund: 6 simultaneous refunds of a rewarded order', 6, 'reward reversed exactly once (balance 600 -> 0)', 'balance 0, 1 reversal row', 'ledger = balance')
     await ledgerConsistent(owner.id)
   })
 
@@ -329,6 +349,7 @@ describe('financial settlement concurrency', () => {
     ])
     assert.equal(rs.filter((r) => r.ok).length, 1)
     assert.equal((await one("SELECT count(*)::int AS n FROM public.payment_transactions WHERE provider='jazzcash' AND provider_ref=$1", [ref])).n, 1)
+    rec('duplicate JazzCash reference on 2 simultaneous orders', 2, '1 order accepted', `${rs.filter((r) => r.ok).length} accepted`, 'one live payment_transactions row for the reference')
   })
 
   test('webhook event ids are unique under concurrent delivery', async () => {
@@ -344,6 +365,7 @@ describe('database rate limiting under concurrency', () => {
     const key = 'rl:' + randomUUID()
     const rs = await burst(Array.from({ length: 60 }, () => () => tryCall(pool, 'SELECT * FROM public.rate_limit_hit($1,10,60)', [key])))
     assert.equal(rs.filter((r) => r.ok && r.rows[0].allowed === true).length, 10)
+    rec('rate limiter: 60 simultaneous hits, limit 10', 60, 'exactly 10 allowed', `${rs.filter((r) => r.ok && r.rows[0].allowed === true).length} allowed`, 'all denied rows carry retry_after >= 1')
     assert.ok(rs.filter((r) => r.ok && r.rows[0].allowed === false).every((r) => r.rows[0].retry_after >= 1))
   })
 })

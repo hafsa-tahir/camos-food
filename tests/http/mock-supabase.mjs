@@ -78,6 +78,42 @@ export function startMockSupabase(state) {
       if (url.pathname === '/auth/v1/token') return send(400, { error: 'invalid_grant', error_description: 'Invalid Refresh Token' })
       if (url.pathname === '/auth/v1/logout') return send(204)
 
+      // ---- orders / payment proofs / storage (stateful, only what the payment routes touch) ----
+      if (url.pathname === '/rest/v1/orders' && req.method === 'GET' && state.orders) {
+        const id = url.search.match(/[?&]id=eq\.([0-9a-f-]{36})/)?.[1]
+        const owner = url.search.match(/customer_id=eq\.([0-9a-f-]{36})/)?.[1]
+        const o = id && state.orders.get(id)
+        const visible = o && (!owner || o.customer_id === owner)
+        return send(200, visible ? [o] : [], { 'content-range': visible ? '0-0/1' : '*/0' })
+      }
+      if (url.pathname === '/rest/v1/payment_proofs') {
+        if (req.method === 'GET' || req.method === 'HEAD') return send(200, [], { 'content-range': `*/${state.proofs?.length ?? 0}` })
+        if (req.method === 'POST') {
+          if (state.failProofInsert) return send(500, { code: 'XX000', message: 'boom', details: null, hint: null })
+          state.proofs?.push(JSON.parse(raw || '{}'))
+          return send(201, undefined)
+        }
+      }
+      if (url.pathname.startsWith('/storage/v1/object/list/payment-proofs')) {
+        const { prefix = '', search = '' } = JSON.parse(raw || '{}')
+        const names = [...(state.objects || [])].filter((p) => p.startsWith(prefix + '/') && p.slice(prefix.length + 1).includes(search)).map((p) => ({ name: p.slice(prefix.length + 1), id: 'x' }))
+        return send(200, names)
+      }
+      if (url.pathname.startsWith('/storage/v1/object/payment-proofs/') && (req.method === 'POST' || req.method === 'PUT')) {
+        if (state.failStorage) return send(500, { statusCode: '500', error: 'Internal', message: 'storage down' })
+        state.objects?.add(decodeURIComponent(url.pathname.replace('/storage/v1/object/payment-proofs/', '')))
+        return send(200, { Id: 'obj', Key: 'payment-proofs/x' })
+      }
+      if (url.pathname === '/storage/v1/object/payment-proofs' && req.method === 'DELETE') {
+        for (const p of JSON.parse(raw || '{}').prefixes || []) state.objects?.delete(p)
+        return send(200, [])
+      }
+      if (url.pathname === '/rest/v1/rpc/create_order_secure') {
+        if (state.rpcError) return send(400, { code: 'P0001', message: state.rpcError, details: null, hint: null })
+        const a = JSON.parse(raw || '{}')
+        return send(200, { order_id: state.nextOrderId || '11111111-1111-4111-8111-111111111111', subtotal: 1000, discount: 0, credit_applied: 0, total: state.orderTotal ?? 1000, payment_method: a.p_payment_method, payment_status: 'pending', replayed: false })
+      }
+      if (url.pathname === '/rest/v1/rpc/mark_proof_submitted') return send(200, null)
       if (url.pathname === '/rest/v1/admin_users' && req.method === 'GET') {
         const m = url.search.match(/user_id=eq\.([0-9a-f-]{36})/)
         const row = m && state.admins.get(m[1])

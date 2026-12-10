@@ -8,7 +8,7 @@ console.log('building the application for the test stack ...')
 buildApp(STRIPE)
 const env = { ...process.env, APP_TESTS_PREBUILT: '1' }
 let failed = false
-for (const files of [['tests/http/security-http.test.mjs', 'tests/http/auth-http.test.mjs'], ['tests/e2e/browser-smoke.test.mjs']]) {
+for (const files of [['tests/http/security-http.test.mjs', 'tests/http/auth-http.test.mjs', 'tests/http/payment-http.test.mjs'], ['tests/e2e/browser-smoke.test.mjs']]) {
   const r = spawnSync(process.execPath, ['--test', '--no-warnings', '--test-concurrency=1', '--test-timeout=900000', ...files], { stdio: 'inherit', env })
   if (r.status !== 0) failed = true
 }

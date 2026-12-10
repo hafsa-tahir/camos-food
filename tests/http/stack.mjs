@@ -6,6 +6,15 @@ import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
 import { MOCK_URL, startMockSupabase } from './mock-supabase.mjs'
 
+// Every process started by the test harness is registered here. Nothing else is ever killed:
+// no killing by process NAME, no pattern kills. A safety net on exit stops only the registered ones.
+const tracked = new Set()
+function killTree(child) {
+  if (!child || child.exitCode !== null || !child.pid) return
+  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  else child.kill('SIGTERM')
+}
+process.once('exit', () => { for (const c of tracked) killTree(c) })
 export const APP_PORT = 3199
 export const APP_URL = `http://127.0.0.1:${APP_PORT}`
 
@@ -58,14 +67,29 @@ export async function startApp(extra = {}) {
       const r = await fetch(`${APP_URL}/robots.txt`)
       if (r.ok) break
     } catch { /* not up yet */ }
-    if (Date.now() > deadline || child.exitCode !== null) throw new Error('next start did not become ready:\n' + output.slice(-1500))
+    if (Date.now() > deadline || child.exitCode !== null) {
+      killTree(child)
+      throw new Error('next start did not become ready:\n' + output.slice(-1500))
+    }
     await new Promise((r) => setTimeout(r, 500))
   }
-  return { child, output: () => output, stop: () => new Promise((r) => { child.once('exit', r); child.kill() }) }
+  // Only THIS child (and the processes it spawned, via its own pid tree) is ever terminated.
+  tracked.add(child)
+  const stop = () => new Promise((resolve) => {
+    if (child.exitCode !== null) return resolve()
+    child.once('exit', () => resolve())
+    killTree(child)
+  })
+  return { child, pid: child.pid, output: () => output, stop }
 }
 
 export async function startStack(extraEnv = {}, state) {
   const mock = await startMockSupabase(state)
-  const app = await startApp(extraEnv)
-  return { mock, app, async stop() { await app.stop(); await mock.close() } }
+  try {
+    const app = await startApp(extraEnv)
+    return { mock, app, async stop() { await app.stop(); await mock.close() } }
+  } catch (err) {
+    await mock.close()
+    throw err
+  }
 }
