@@ -12,6 +12,11 @@ const PATTERNS = [
   ['Postgres URL with password', 'postgres(ql)?://[^:\\s]+:[^@\\s]{4,}@'],
 ]
 const EXCLUDE = [':!package-lock.json', ':!.env.example']
+// Reviewed historical false positives: commit -> reason. Values are fake test fixtures, never real credentials.
+// Only the listed commit is ignored for the listed label; any NEW match anywhere is still reported.
+const HISTORY_ALLOWLIST = {
+  'Hard-coded admin secret': { ff64600: 'fake per-test fixture strings in tests/unit/admin-session.test.mjs (reviewed)' },
+}
 const git = (args) => {
   try {
     return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -25,7 +30,11 @@ const git = (args) => {
 let findings = 0
 for (const [label, re] of PATTERNS) {
   const files = git(['grep', '-l', '-E', '-e', re, '--', '.', ...EXCLUDE]).split('\n').filter(Boolean)
-  const commits = git(['log', '--all', '--format=%h', `-G${re}`, '--', '.', ...EXCLUDE]).split('\n').filter(Boolean)
+  const allow = HISTORY_ALLOWLIST[label] || {}
+  const commits = git(['log', '--all', '--format=%h', `-G${re}`, '--', '.', ...EXCLUDE])
+    .split('\n')
+    .filter(Boolean)
+    .filter((h) => !Object.keys(allow).some((a) => h.startsWith(a) || a.startsWith(h)))
   if (files.length) {
     findings += files.length
     console.log(`[WORKING TREE] ${label}: ${files.join(', ')}`)

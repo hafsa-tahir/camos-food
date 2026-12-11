@@ -26,6 +26,20 @@ export async function GET() {
     ])
     if (error) return apiError('Could not load your coupons.', 500)
 
+    // Pending (reserved) redemptions: the key is in use by a friend's order awaiting payment verification.
+    const couponIds = (coupons || []).map((c) => c.id)
+    const reservedIds = new Set<string>()
+    if (couponIds.length > 0) {
+      const { data: reds, error: redError } = await service
+        .from('coupon_redemptions')
+        .select('coupon_id')
+        .in('coupon_id', couponIds)
+        .eq('status', 'reserved')
+      if (redError) return apiError('Could not load your coupons.', 500)
+      for (const r of reds || []) reservedIds.add(r.coupon_id as string)
+    }
+    const couponsWithState = (coupons || []).map((c) => ({ ...c, pending_redemption: reservedIds.has(c.id) }))
+
     const creditSummary = !sumError && summary && typeof summary === 'object' ? (summary as CreditSummary) : null
     let accountCredit = creditSummary ? Number(creditSummary.available_credit || 0) : 0
     if (!creditSummary) {
@@ -34,7 +48,7 @@ export async function GET() {
     }
 
     return jsonNoStore({
-      data: coupons || [],
+      data: couponsWithState,
       account_credit: accountCredit,
       credit_lots: creditSummary?.active_lots || [],
       expired_credits: creditSummary?.expired_lots || [],

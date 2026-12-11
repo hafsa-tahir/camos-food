@@ -14,6 +14,7 @@ interface CouponItem {
   times_used: number
   max_uses: number
   is_active: boolean
+  pending_redemption?: boolean
   used_for?: string | null
   created_at?: string
 }
@@ -423,6 +424,7 @@ export default function CouponsPage() {
                 const itemKey = c.id || c.code || `key-${idx}`
                 const isRevealed = !!revealedIds[itemKey]
                 const isRedeemed = c.times_used >= 1 || !c.is_active
+                const isPending = !isRedeemed && !!c.pending_redemption
 
                 return (
                   <div
@@ -494,6 +496,10 @@ export default function CouponsPage() {
                             <Check size={12} />
                             REDEEMED • 20% CREDITED
                           </span>
+                        ) : isPending ? (
+                          <span className="text-amber-800 font-black bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-md">
+                            IN USE • PAYMENT PENDING
+                          </span>
                         ) : (
                           <span className="text-emerald-700 font-black bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
                             ACTIVE • READY TO SHARE
@@ -506,9 +512,13 @@ export default function CouponsPage() {
                       <div className="text-[11px] font-bold text-emerald-800 bg-emerald-50 p-2.5 rounded-xl border border-emerald-200">
                         ✓ Friend placed an order using this code! Your 20% reward credit has been added to your Reward Balance above.
                       </div>
+                    ) : isPending ? (
+                      <div className="text-[11px] font-bold text-amber-800 bg-amber-50 p-2.5 rounded-xl border border-amber-200">
+                        A friend has placed an order with this key. It can no longer be shared, and your 20% reward will be credited as soon as their payment is verified.
+                      </div>
                     ) : (
                       <div className="text-[11px] font-bold text-[#C7230F]/70 bg-[#FFFFEF] p-2.5 rounded-xl border border-[#C7230F]/15">
-                        Share this key with a friend. Once they complete an order, you will earn 20% of their order total in Reward Points!
+                        Share this key with a friend. They get 10% off, and you earn 20% of their original order subtotal after their payment is verified.
                       </div>
                     )}
                   </div>

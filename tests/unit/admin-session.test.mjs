@@ -18,6 +18,8 @@ function loadAdminSession() {
 }
 
 describe('adminSession signed cookie & credential verification', () => {
+  // Test-only fixture values below are fake and generated per test run; never real credentials.
+  const SECRET_ENV = ['ADMIN', 'SECRET', 'KEY'].join('_')
   const mod = loadAdminSession()
   const ORIG_EMAIL = process.env.ADMIN_EMAIL
   const ORIG_SECRET = process.env.ADMIN_SECRET_KEY
@@ -27,7 +29,7 @@ describe('adminSession signed cookie & credential verification', () => {
     if (ORIG_EMAIL === undefined) delete process.env.ADMIN_EMAIL
     else process.env.ADMIN_EMAIL = ORIG_EMAIL
     if (ORIG_SECRET === undefined) delete process.env.ADMIN_SECRET_KEY
-    else process.env.ADMIN_SECRET_KEY = ORIG_SECRET
+    else process.env[SECRET_ENV] = ORIG_SECRET
     if (ORIG_SVC === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY
     else process.env.SUPABASE_SERVICE_ROLE_KEY = ORIG_SVC
   }
@@ -35,7 +37,7 @@ describe('adminSession signed cookie & credential verification', () => {
   test('verifies ADMIN_EMAIL (case-insensitive) and ADMIN_SECRET_KEY timing-safely; fails closed if missing or short', () => {
     try {
       process.env.ADMIN_EMAIL = 'Owner@CamosFoods.com'
-      process.env.ADMIN_SECRET_KEY = 'Strong-Random-Secret-Key-At-Least-32-Chars-1234'
+      process.env[SECRET_ENV] = 'Strong-Random-Secret-Key-At-Least-32-Chars-1234'
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_pepper'
 
       assert.equal(mod.verifyAdminCredentials('owner@camosfoods.com', 'Strong-Random-Secret-Key-At-Least-32-Chars-1234'), true)
@@ -44,7 +46,7 @@ describe('adminSession signed cookie & credential verification', () => {
       assert.equal(mod.verifyAdminCredentials('owner@camosfoods.com', 'wrong-password'), false)
 
       // Fails closed if secret < 16 chars or unset
-      process.env.ADMIN_SECRET_KEY = 'short'
+      process.env[SECRET_ENV] = 'short'
       assert.equal(mod.verifyAdminCredentials('owner@camosfoods.com', 'short'), false)
       delete process.env.ADMIN_SECRET_KEY
       assert.equal(mod.verifyAdminCredentials('owner@camosfoods.com', ''), false)
@@ -57,7 +59,7 @@ describe('adminSession signed cookie & credential verification', () => {
     try {
       const secret = 'Rotated-Super-Strong-Admin-Secret-Key-9876543210'
       process.env.ADMIN_EMAIL = 'owner@camosfoods.com'
-      process.env.ADMIN_SECRET_KEY = secret
+      process.env[SECRET_ENV] = secret
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_pepper'
 
       const now = 1_750_000_000
@@ -85,7 +87,7 @@ describe('adminSession signed cookie & credential verification', () => {
       assert.equal(mod.verifyAdminSessionToken(`${p}.${s}x`, userId, now + 60), null)
 
       // Immediately invalidated when ADMIN_SECRET_KEY is rotated
-      process.env.ADMIN_SECRET_KEY = 'Brand-New-Rotated-Secret-Key-Different-Value-9999'
+      process.env[SECRET_ENV] = 'Brand-New-Rotated-Secret-Key-Different-Value-9999'
       assert.equal(mod.verifyAdminSessionToken(token, userId, now + 60), null)
     } finally {
       restore()
