@@ -488,7 +488,7 @@ export default function CouponsPage() {
 
                     <div className="flex items-center justify-between text-[11px] font-bold pt-1">
                       <span style={{ color: '#C7230F' }}>
-                        Redemptions: <strong style={{ color: '#C7230F', fontWeight: 900 }}>{c.times_used || 0} / 1</strong>
+                        Redemptions: <strong style={{ color: '#C7230F', fontWeight: 900 }}>{(c.times_used || 0) + (isPending ? 1 : 0)} / 1</strong>
                       </span>
                       <div>
                         {isRedeemed ? (
@@ -498,7 +498,7 @@ export default function CouponsPage() {
                           </span>
                         ) : isPending ? (
                           <span className="text-amber-800 font-black bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-md">
-                            IN USE • PAYMENT PENDING
+                            USED • REWARD AFTER PAYMENT
                           </span>
                         ) : (
                           <span className="text-emerald-700 font-black bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
@@ -514,7 +514,7 @@ export default function CouponsPage() {
                       </div>
                     ) : isPending ? (
                       <div className="text-[11px] font-bold text-amber-800 bg-amber-50 p-2.5 rounded-xl border border-amber-200">
-                        A friend has placed an order with this key. It can no longer be shared, and your 20% reward will be credited as soon as their payment is verified.
+                        This key has been used by a friend at checkout and can no longer be shared. Your 20% reward will be credited as soon as their payment is verified.
                       </div>
                     ) : (
                       <div className="text-[11px] font-bold text-[#C7230F]/70 bg-[#FFFFEF] p-2.5 rounded-xl border border-[#C7230F]/15">

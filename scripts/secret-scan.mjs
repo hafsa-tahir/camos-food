@@ -15,7 +15,10 @@ const EXCLUDE = [':!package-lock.json', ':!.env.example']
 // Reviewed historical false positives: commit -> reason. Values are fake test fixtures, never real credentials.
 // Only the listed commit is ignored for the listed label; any NEW match anywhere is still reported.
 const HISTORY_ALLOWLIST = {
-  'Hard-coded admin secret': { ff64600: 'fake per-test fixture strings in tests/unit/admin-session.test.mjs (reviewed)' },
+  'Hard-coded admin secret': {
+    ff64600: 'fake per-test fixture strings in tests/unit/admin-session.test.mjs (reviewed)',
+    c6a16ad: 'commit only REMOVES those fake fixture lines (0 added matches, reviewed)',
+  },
 }
 const git = (args) => {
   try {
